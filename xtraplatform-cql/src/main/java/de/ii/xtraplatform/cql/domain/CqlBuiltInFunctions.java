@@ -72,8 +72,8 @@ public final class CqlBuiltInFunctions {
                   argument("pattern", "LIKE pattern.", TYPE_STRING)),
               ImmutableList.of(TYPE_BOOLEAN),
               Map.of(
-                  "SQL/PGIS", "$values::varchar LIKE $pattern",
-                  "SQL/GPKG", "cast($values as text) LIKE $pattern")),
+                  "SQL/PGIS", "$values::varchar LIKE $pattern ESCAPE '\\'",
+                  "SQL/GPKG", "cast($values as text) LIKE $pattern ESCAPE '\\'")),
           CustomFunction.ofQueryExpressionOnly(
               InResultSet.TYPE,
               "Tests whether the value of a property, or the feature id, is contained in a named "
