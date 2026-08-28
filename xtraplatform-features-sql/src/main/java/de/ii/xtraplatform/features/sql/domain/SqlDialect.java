@@ -196,6 +196,15 @@ public interface SqlDialect {
 
   String escapeString(String value);
 
+  /**
+   * The clause that declares the escape character of a LIKE predicate. A wildcard that is preceded
+   * by the escape character is matched literally. Without the clause the escape character differs
+   * between backends, PostgreSQL uses the backslash, SQLite has no escape character at all.
+   */
+  default String getLikeEscapeClause() {
+    return " ESCAPE '\\'";
+  }
+
   default Tuple<String, Optional<String>> getSpatialOperator(
       SpatialFunction spatialFunction, boolean is3d) {
     return is3d && SPATIAL_OPERATORS_3D.containsKey(spatialFunction)

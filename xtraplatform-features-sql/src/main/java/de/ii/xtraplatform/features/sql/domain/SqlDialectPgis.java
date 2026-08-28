@@ -378,7 +378,8 @@ public class SqlDialectPgis implements SqlDialect {
     return String.format(
         mainExpression,
         "EXISTS (SELECT 1 FROM jsonb_array_elements_text((",
-        String.format(")::jsonb) AS alike_item WHERE alike_item LIKE %s)", pattern));
+        String.format(
+            ")::jsonb) AS alike_item WHERE alike_item LIKE %s%s)", pattern, getLikeEscapeClause()));
   }
 
   @Override

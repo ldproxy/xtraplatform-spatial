@@ -656,7 +656,7 @@ class FilterEncoderSqlSpec extends Specification {
         def filter = CqlFilterExamples.EXAMPLE_3
 
         when:
-        String expected = "A.owner::varchar LIKE '% Jones %'"
+        String expected = "A.owner::varchar LIKE '% Jones %' ESCAPE '\\'"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
 
@@ -673,7 +673,7 @@ class FilterEncoderSqlSpec extends Specification {
         def filter = Not.of(CqlFilterExamples.EXAMPLE_3)
 
         when:
-        String expected = "A.owner::varchar NOT LIKE '% Jones %'"
+        String expected = "A.owner::varchar NOT LIKE '% Jones %' ESCAPE '\\'"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
 
@@ -1173,7 +1173,7 @@ class FilterEncoderSqlSpec extends Specification {
 
         when:
         // ALIKE returns BOOLEAN — used directly as filter predicate
-        String expected = "A.name::varchar LIKE 'kupp%'"
+        String expected = "A.name::varchar LIKE 'kupp%' ESCAPE '\\'"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
 

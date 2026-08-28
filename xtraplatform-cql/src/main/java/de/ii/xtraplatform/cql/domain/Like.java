@@ -18,6 +18,20 @@ public interface Like extends BinaryScalarOperation {
 
   String TYPE = "like";
 
+  String ESCAPE_CHARACTER = "\\";
+
+  /**
+   * Escapes the characters that have a special meaning in a LIKE pattern, that is the wildcards and
+   * the escape character itself, so that the value is matched literally. Use this when a pattern is
+   * derived from a value that is not a pattern, for example the value of a query parameter.
+   */
+  static String escapePattern(String value) {
+    return value
+        .replace(ESCAPE_CHARACTER, ESCAPE_CHARACTER + ESCAPE_CHARACTER)
+        .replace("%", ESCAPE_CHARACTER + "%")
+        .replace("_", ESCAPE_CHARACTER + "_");
+  }
+
   @Override
   @Value.Derived
   default String getOp() {

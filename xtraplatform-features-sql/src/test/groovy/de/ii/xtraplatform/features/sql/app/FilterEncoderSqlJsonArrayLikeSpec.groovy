@@ -111,7 +111,7 @@ class FilterEncoderSqlJsonArrayLikeSpec extends Specification {
 
         then:
         actual == "EXISTS (SELECT 1 FROM jsonb_array_elements_text(((A.properties -> 'versorgungsmedium'))::jsonb)" +
-                " AS alike_item WHERE alike_item LIKE '10%')"
+                " AS alike_item WHERE alike_item LIKE '10%' ESCAPE '\\')"
     }
 
     def 'ALIKE on a value in an array of objects in a JSON document matches each array item'() {
@@ -121,7 +121,7 @@ class FilterEncoderSqlJsonArrayLikeSpec extends Specification {
 
         then:
         actual == "EXISTS (SELECT 1 FROM jsonb_array_elements_text((jsonb_path_query_array(A.properties::jsonb,'\$.waermeErzeuger.art'))::jsonb)" +
-                " AS alike_item WHERE alike_item LIKE '10%')"
+                " AS alike_item WHERE alike_item LIKE '10%' ESCAPE '\\')"
     }
 
     def 'NOT ALIKE on a value array in a JSON document negates the item match'() {
@@ -131,7 +131,7 @@ class FilterEncoderSqlJsonArrayLikeSpec extends Specification {
 
         then:
         actual == "NOT (EXISTS (SELECT 1 FROM jsonb_array_elements_text(((A.properties -> 'versorgungsmedium'))::jsonb)" +
-                " AS alike_item WHERE alike_item LIKE '10%'))"
+                " AS alike_item WHERE alike_item LIKE '10%' ESCAPE '\\'))"
     }
 
     def 'ALIKE on a value array in a joined table matches the joined rows'() {
@@ -141,7 +141,7 @@ class FilterEncoderSqlJsonArrayLikeSpec extends Specification {
 
         then:
         actual == "A.pk IN (SELECT AA.pk FROM coretable AA JOIN kennungen AB ON (AA.pk=AB.coretable_pk)" +
-                " WHERE AB.kennung::varchar LIKE '10%')"
+                " WHERE AB.kennung::varchar LIKE '10%' ESCAPE '\\')"
     }
 
     def 'ALIKE on a single value in a JSON document matches the value'() {
@@ -150,6 +150,6 @@ class FilterEncoderSqlJsonArrayLikeSpec extends Specification {
         def actual = filterEncoder.encode(alike("name", "10%"), mapping)
 
         then:
-        actual == "(A.properties ->> 'name')::varchar::varchar LIKE '10%'"
+        actual == "(A.properties ->> 'name')::varchar::varchar LIKE '10%' ESCAPE '\\'"
     }
 }

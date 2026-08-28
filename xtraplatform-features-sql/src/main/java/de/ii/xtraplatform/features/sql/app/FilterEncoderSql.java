@@ -142,6 +142,7 @@ public class FilterEncoderSql {
   private static final String FORMAT_OPERATOR_VALUE = " %s %s";
   private static final String DUMMY_PLACEHOLDER = "DUMMY";
   private static final String FORMAT_VALUE_OPERATOR_VALUE = "%s %s %s";
+  private static final String FORMAT_LIKE_OPERATION = "%s %s %s%s";
   private static final String SQL_SELECT_START = "(SELECT";
   private static final String FORMAT_INTERVAL = "(%s,%s)";
   private static final String ERROR_ARRAY_BOTH_PROPERTIES =
@@ -1590,7 +1591,12 @@ public class FilterEncoderSql {
       String functionEnd = string.substring(string.indexOf(DUMMY_PLACEHOLDER) + 5);
 
       String operation =
-          String.format(FORMAT_VALUE_OPERATOR_VALUE, functionEnd, operator, secondExpression);
+          String.format(
+              FORMAT_LIKE_OPERATION,
+              functionEnd,
+              operator,
+              secondExpression,
+              sqlDialect.getLikeEscapeClause());
       return String.format(expressions.get(0), functionStart, operation);
     }
 
@@ -2976,7 +2982,12 @@ public class FilterEncoderSql {
       String functionEnd = string.substring(string.indexOf(DUMMY_PLACEHOLDER) + 5);
 
       String operation =
-          String.format(FORMAT_VALUE_OPERATOR_VALUE, functionEnd, operator, secondExpression);
+          String.format(
+              FORMAT_LIKE_OPERATION,
+              functionEnd,
+              operator,
+              secondExpression,
+              sqlDialect.getLikeEscapeClause());
       return String.format(expressions.get(0), functionStart, operation);
     }
 
