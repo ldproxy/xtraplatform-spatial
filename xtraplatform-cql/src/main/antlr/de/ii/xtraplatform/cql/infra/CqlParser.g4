@@ -105,7 +105,12 @@ characterClause : characterLiteral
                 | LOWER LEFTPAREN characterExpression RIGHTPAREN
                 | UPPER LEFTPAREN characterExpression RIGHTPAREN;
 
-characterLiteral : CharacterStringLiteral;
+// the lexer tokenizes a quoted date, timestamp or '..' as DateString, TimestampString or
+// DotDotString (the longest match), but in CQL2 these are also character literals
+characterLiteral : CharacterStringLiteral
+                 | DateString
+                 | TimestampString
+                 | DotDotString;
 
 numericExpression : numericLiteral
                   | propertyName

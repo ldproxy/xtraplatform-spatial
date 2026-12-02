@@ -799,4 +799,30 @@ class CqlTypeCheckerSpec extends Specification {
         noExceptionThrown()
 
     }
+
+    def 'a string where a date is expected is rejected with a hint how to write a date'() {
+        when:
+        cql.read(cqlText, Cql.Format.TEXT).accept(checker)
+
+        then:
+        CqlIncompatibleTypes e = thrown()
+        e.message.contains("Found type 'STRING'")
+        e.message.endsWith("A date is written as DATE('2016-11-13'), a timestamp as TIMESTAMP('2016-11-13T12:00:00Z').")
+
+        where:
+        cqlText                            | checker
+        "begin >= '2016-11-13'"            | visitor
+        "event = '2016-11-13T12:00:00Z'"   | visitor
+        "day > '2016-11-13'"               | visitor2
+    }
+
+    def 'a string where another type is expected is rejected without the date hint'() {
+        when:
+        cql.read("number > 'a'", Cql.Format.TEXT).accept(visitor)
+
+        then:
+        CqlIncompatibleTypes e = thrown()
+        !e.message.contains("DATE(")
+    }
+
 }
