@@ -7,52 +7,86 @@
  */
 package de.ii.xtraplatform.features.domain
 
-import de.ii.xtraplatform.features.domain.FeatureEventHandler.ModifiableContext
+import de.ii.xtraplatform.features.domain.transform.WithoutProperties
 import spock.lang.Specification
 
+// Decoder.noop decodes the columns of connectors without a format of their own, e.g. SQL
+// expressions. The SQL query selects the columns of all properties, while the mapping only holds
+// the properties the query selects (AbstractFeatureProvider.createMapping prunes the schema). A
+// column of an unselected property has no schema and must be passed on like any other column, not
+// rejected as a mapping that is not a value.
 class DecoderNoopSpec extends Specification {
 
-    Decoder.Pipeline pipeline(Optional<FeatureSchema> propertySchema, FeatureEventHandler handler) {
-        ModifiableContext context = Stub(ModifiableContext)
-        context.schema() >> propertySchema
-        Decoder.Pipeline pipeline = Stub(Decoder.Pipeline)
+    static FeatureSchema property(String name, SchemaBase.Type type = SchemaBase.Type.STRING) {
+        return new ImmutableFeatureSchema.Builder()
+                .name(name)
+                .type(type)
+                .sourcePath(name)
+                .build()
+    }
+
+    static FeatureSchema feature(FeatureSchema... properties) {
+        def b = new ImmutableFeatureSchema.Builder()
+                .name("test")
+                .type(SchemaBase.Type.OBJECT)
+                .sourcePath("/test")
+        properties.each { b.putPropertyMap(it.getName(), it) }
+        return b.build()
+    }
+
+    FeatureEventHandler downstream = Mock()
+
+    Decoder.Pipeline pipeline(FeatureSchema schema, List<String> path) {
+        FeatureEventHandler.ModifiableContext<FeatureSchema, SchemaMapping> context = ModifiableGenericContext.create()
+        context.setMappings([test: SchemaMapping.of(schema)])
+        context.setType('test')
+        context.setQuery(ImmutableFeatureQuery.builder().type('test').build())
+        context.pathTracker().track(path)
+
+        Decoder.Pipeline pipeline = Stub()
         pipeline.context() >> context
-        pipeline.downstream() >> handler
+        pipeline.downstream() >> downstream
+
         return pipeline
     }
 
-    def 'the value of a property that is not selected is passed on and not rejected'() {
+    def 'a column of a selected value property is passed on'() {
         given:
-        def downstream = Mock(FeatureEventHandler)
+        def schema = feature(property("id"), property("title"))
+        def pipeline = pipeline(schema, ["test", "title"])
 
         when:
-        Decoder.noop("EXPRESSION").decode("18".bytes, pipeline(Optional.empty(), downstream))
+        Decoder.noop("EXPRESSION").decode(new byte[0], pipeline)
 
         then:
-        1 * downstream.onValue(_)
+        1 * downstream.onValue({ it.schema().map { s -> s.getName() } == Optional.of("title") })
     }
 
-    def 'the value of a value property is passed on'() {
+    def 'a column of a property that the query does not select is passed on without a schema'() {
         given:
-        def downstream = Mock(FeatureEventHandler)
-        def schema = new ImmutableFeatureSchema.Builder().name("grondoppervlakte").type(SchemaBase.Type.INTEGER).build()
+        def schema = feature(property("id"), property("title"))
+                .accept(new WithoutProperties(["id"], false))
+        def pipeline = pipeline(schema, ["test", "title"])
 
         when:
-        Decoder.noop("EXPRESSION").decode("18".bytes, pipeline(Optional.of(schema), downstream))
+        Decoder.noop("EXPRESSION").decode(new byte[0], pipeline)
 
         then:
-        1 * downstream.onValue(_)
+        noExceptionThrown()
+        1 * downstream.onValue({ it.schema().isEmpty() })
     }
 
-    def 'an expression for an object property is rejected'() {
+    def 'a mapping that is not a value is rejected'() {
         given:
-        def schema = new ImmutableFeatureSchema.Builder().name("adres").type(SchemaBase.Type.OBJECT).build()
+        def schema = feature(property("id"), property("nested", SchemaBase.Type.OBJECT))
+        def pipeline = pipeline(schema, ["test", "nested"])
 
         when:
-        Decoder.noop("EXPRESSION").decode("x".bytes, pipeline(Optional.of(schema), Mock(FeatureEventHandler)))
+        Decoder.noop("EXPRESSION").decode(new byte[0], pipeline)
 
         then:
         def e = thrown(IllegalArgumentException)
         e.message == "Only allowed in value mappings: [EXPRESSION]"
+        0 * downstream.onValue(_)
     }
 }

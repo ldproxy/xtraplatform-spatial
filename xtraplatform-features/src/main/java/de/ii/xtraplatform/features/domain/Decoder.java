@@ -31,8 +31,8 @@ public interface Decoder extends AutoCloseable {
     return new Decoder() {
       @Override
       public void decode(byte[] data, Pipeline pipeline) {
-        // without a schema, the property is not selected, and the value is ignored downstream like
-        // the value of any other column
+        // without a schema, the column belongs to a property that the query does not select; it is
+        // passed on like any other column of such a property, the downstream skips it
         boolean isNotValue =
             pipeline.context().schema().filter(schema -> !schema.isValue()).isPresent();
 

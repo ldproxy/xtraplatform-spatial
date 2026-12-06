@@ -26,6 +26,7 @@ import de.ii.xtraplatform.crs.domain.OgcCrs;
 import de.ii.xtraplatform.proj.domain.ProjLoader;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -43,12 +44,6 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.measure.Unit;
-import org.kortforsyningen.proj.CoordinateOperationContext;
-import org.kortforsyningen.proj.GridAvailabilityUse;
-import org.kortforsyningen.proj.Proj;
-import org.kortforsyningen.proj.SpatialCriterion;
-import org.kortforsyningen.proj.Units;
-import org.kortforsyningen.proj.spi.EPSG;
 import org.opengis.metadata.extent.Extent;
 import org.opengis.metadata.extent.GeographicBoundingBox;
 import org.opengis.metadata.extent.GeographicExtent;
@@ -64,6 +59,12 @@ import org.opengis.referencing.cs.CoordinateSystem;
 import org.opengis.referencing.cs.EllipsoidalCS;
 import org.opengis.referencing.cs.RangeMeaning;
 import org.opengis.referencing.operation.CoordinateOperation;
+import org.osgeo.proj.CoordinateOperationContext;
+import org.osgeo.proj.GridAvailabilityUse;
+import org.osgeo.proj.Proj;
+import org.osgeo.proj.SpatialCriterion;
+import org.osgeo.proj.Units;
+import org.osgeo.proj.spi.EPSG;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -156,12 +157,15 @@ public class CrsTransformerFactoryProj extends AbstractVolatile
                         }
                         : new String[] {projLoader.getDataDirectory().toString()};
 
-                Proj.setSearchPath(locations);
+                // has to be set before PROJ is used for the first time
+                System.setProperty(
+                    "org.osgeo.proj.data", String.join(File.pathSeparator, locations));
+                System.setProperty("org.osgeo.proj.logLevel", "none");
+                System.setProperty("org.osgeo.proj.maxThreadsPerInstance", "16");
                 Proj.version()
                     .ifPresent(
                         version ->
                             LOGGER.debug("PROJ version: {}, locations: {}", version, locations));
-                System.setProperty("org.kortforsyningen.proj.maxThreadsPerInstance", "16");
 
                 setState(state);
               } catch (Throwable e) {
@@ -592,10 +596,16 @@ public class CrsTransformerFactoryProj extends AbstractVolatile
       CoordinateReferenceSystem targetProjCrs,
       Optional<BoundingBox> areaOfInterest) {
 
+    int sourceDimension = isCrs3d(sourceProjCrs) ? 3 : 2;
+    // resolved before projLock is taken: getHorizontalCrs may look up a CRS in crsCache, and a
+    // thread computing an entry of crsCache waits for projLock in createCrs, so a lookup while
+    // holding projLock can deadlock
+    SingleCRS sourceHorizontalCrs = sourceDimension == 3 ? getHorizontalCrs(sourceProjCrs) : null;
+    SingleCRS targetHorizontalCrs = sourceDimension == 3 ? getHorizontalCrs(targetProjCrs) : null;
+
     projLock.lock();
     try {
       boolean is3dTo3d = isCrs3d(sourceProjCrs) && isCrs3d(targetProjCrs);
-      int sourceDimension = isCrs3d(sourceProjCrs) ? 3 : 2;
       // a geocentric position needs all three coordinates, also for a 2D source
       int targetDimension = is3dTo3d || isGeocentric(targetProjCrs) ? 3 : 2;
 
@@ -613,39 +623,18 @@ public class CrsTransformerFactoryProj extends AbstractVolatile
 
       checkForMissingGridFiles(coordinateOperation);
 
-      if (areaOfInterest.isPresent() && LOGGER.isInfoEnabled()) {
-        BoundingBox area = areaOfInterest.get();
-        LOGGER.info(
-            "Chosen operation for {} -> {} in area [{}, {}, {}, {}]: {}{}",
-            sourceCrs.toHumanReadableString(),
-            targetCrs.toHumanReadableString(),
-            area.getXmin(),
-            area.getYmin(),
-            area.getXmax(),
-            area.getYmax(),
-            coordinateOperation.getName().getCode(),
-            getGridFile(coordinateOperation).orElse(""));
-      } else if (LOGGER.isDebugEnabled()) {
-        LOGGER.debug(
-            "Chosen operation for {} -> {}: {}{}",
-            sourceCrs.toHumanReadableString(),
-            targetCrs.toHumanReadableString(),
-            coordinateOperation.getName().getCode(),
-            getGridFile(coordinateOperation).orElse(""));
-      }
+      logChosenOperation(sourceCrs, targetCrs, areaOfInterest, coordinateOperation);
 
       CoordinateOperation horizontalCoordinateOperation = null;
       if (sourceDimension == 3) {
         horizontalCoordinateOperation =
             Proj.createCoordinateOperation(
-                getHorizontalCrs(sourceProjCrs),
-                getHorizontalCrs(targetProjCrs),
-                coordinateOperationContext);
+                sourceHorizontalCrs, targetHorizontalCrs, coordinateOperationContext);
         if (LOGGER.isDebugEnabled()) {
           LOGGER.debug(
               "Chosen operation for '{}' -> '{}': {}{}",
-              getHorizontalCrs(sourceProjCrs).getName().getCode(),
-              getHorizontalCrs(targetProjCrs).getName().getCode(),
+              sourceHorizontalCrs.getName().getCode(),
+              targetHorizontalCrs.getName().getCode(),
               coordinateOperation.getName().getCode(),
               getGridFile(horizontalCoordinateOperation).orElse(""));
         }
@@ -668,6 +657,33 @@ public class CrsTransformerFactoryProj extends AbstractVolatile
       throw new IllegalArgumentException(ex.getMessage(), ex);
     } finally {
       projLock.unlock();
+    }
+  }
+
+  private void logChosenOperation(
+      EpsgCrs sourceCrs,
+      EpsgCrs targetCrs,
+      Optional<BoundingBox> areaOfInterest,
+      CoordinateOperation coordinateOperation) {
+    if (areaOfInterest.isPresent() && LOGGER.isInfoEnabled()) {
+      BoundingBox area = areaOfInterest.get();
+      LOGGER.info(
+          "Chosen operation for {} -> {} in area [{}, {}, {}, {}]: {}{}",
+          sourceCrs.toHumanReadableString(),
+          targetCrs.toHumanReadableString(),
+          area.getXmin(),
+          area.getYmin(),
+          area.getXmax(),
+          area.getYmax(),
+          coordinateOperation.getName().getCode(),
+          getGridFile(coordinateOperation).orElse(""));
+    } else if (LOGGER.isDebugEnabled()) {
+      LOGGER.debug(
+          "Chosen operation for {} -> {}: {}{}",
+          sourceCrs.toHumanReadableString(),
+          targetCrs.toHumanReadableString(),
+          coordinateOperation.getName().getCode(),
+          getGridFile(coordinateOperation).orElse(""));
     }
   }
 

@@ -76,6 +76,7 @@ import de.ii.xtraplatform.geometries.domain.PositionList;
 import de.ii.xtraplatform.geometries.domain.transform.CoordinatesTransformer;
 import de.ii.xtraplatform.geometries.domain.transform.ImmutableCrsTransform;
 import de.ii.xtraplatform.geometries.domain.transform.MinMaxDeriver;
+import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -364,6 +365,20 @@ public class FilterEncoderSql {
     }
 
     return withoutIndexPredicates;
+  }
+
+  // a JSON value is text, temporal operators and literals need a date or timestamp
+  private String temporalJsonValue(String jsonValue, PropertyTypeInfo typeInfo) {
+    if (Objects.isNull(typeInfo) || typeInfo.getInArray()) {
+      return jsonValue;
+    }
+    if (typeInfo.getType() == DATE) {
+      return sqlDialect.applyToDate(jsonValue, Optional.empty());
+    }
+    if (typeInfo.getType() == DATETIME) {
+      return sqlDialect.applyToDatetime(jsonValue, Optional.empty());
+    }
+    return jsonValue;
   }
 
   /**
@@ -866,10 +881,25 @@ public class FilterEncoderSql {
       return geometry;
     }
 
-    Geometry<?> transformed =
-        geometry.accept(
-            new CoordinatesTransformer(
-                ImmutableCrsTransform.of(Optional.empty(), transformer.get())));
+    Geometry<?> transformed;
+    try {
+      transformed =
+          geometry.accept(
+              new CoordinatesTransformer(
+                  ImmutableCrsTransform.of(Optional.empty(), transformer.get())));
+    } catch (IllegalStateException e) {
+      // coordinates outside the valid range of the filter CRS cannot be transformed, an error of
+      // the request; the coordinates transformer reports it as an IOException
+      if (e.getCause() instanceof IOException) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Filter is invalid. The coordinates of a geometry cannot be transformed from the"
+                    + " filter CRS %s, they may be outside its valid range: %s",
+                sourceCrs.get().toUriString(), geometry),
+            e);
+      }
+      throw e;
+    }
     if (Objects.isNull(transformed)) {
       throw new IllegalArgumentException(
           String.format("Filter is invalid. Geometry cannot be transformed: %s", geometry));
@@ -1184,8 +1214,10 @@ public class FilterEncoderSql {
     private String mapToSubDecoder(String alias, SchemaSql column, String propertyName) {
       if (column.getSubDecoder().filter(JSON_SUB_DECODER::equals).isPresent()) {
         PropertyTypeInfo typeInfo = column.getSubDecoderTypes().get(propertyName);
-        return sqlDialect.applyToJsonValue(
-            alias, column.getName(), column.getSubDecoderPaths().get(propertyName), typeInfo);
+        return temporalJsonValue(
+            sqlDialect.applyToJsonValue(
+                alias, column.getName(), column.getSubDecoderPaths().get(propertyName), typeInfo),
+            typeInfo);
       }
 
       throw new IllegalStateException(
@@ -2305,7 +2337,8 @@ public class FilterEncoderSql {
         PropertyTypeInfo typeInfo =
             PropertyTypeInfo.of(schema.getType(), schema.getValueType(), inArray);
 
-        return sqlDialect.applyToJsonValue(alias, column.getName(), path, typeInfo);
+        return temporalJsonValue(
+            sqlDialect.applyToJsonValue(alias, column.getName(), path, typeInfo), typeInfo);
       }
       if (column
           .getOperationParameter(Operation.CONNECTOR)
