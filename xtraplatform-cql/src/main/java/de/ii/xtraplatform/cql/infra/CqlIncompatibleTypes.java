@@ -18,8 +18,22 @@ public class CqlIncompatibleTypes extends IllegalArgumentException {
   public CqlIncompatibleTypes(String cqlText, String type, List<String> expectedTypes) {
     super(
         String.format(
-            "Incompatible types in CQL2 filter. Found type '%s' in expression [%s]. Valid types: %s",
-            type, cqlText, String.join(", ", expectedTypes)));
+            "Incompatible types in CQL2 filter. Found type '%s' in expression [%s]. Valid types: %s%s",
+            type,
+            cqlText,
+            String.join(", ", expectedTypes),
+            temporalLiteralHint(type, expectedTypes)));
+  }
+
+  // a quoted date or timestamp is a string in CQL2, a frequent mistake where a temporal value is
+  // expected, so the message says how to write one
+  private static String temporalLiteralHint(String type, List<String> expectedTypes) {
+    if ("STRING".equals(type)
+        && (expectedTypes.contains("DATE") || expectedTypes.contains("DATETIME"))) {
+      return ". A date is written as DATE('2016-11-13'), a timestamp as"
+          + " TIMESTAMP('2016-11-13T12:00:00Z').";
+    }
+    return "";
   }
 
   public CqlIncompatibleTypes(String cqlText, List<String> types, Set<Set<String>> expectedTypes) {

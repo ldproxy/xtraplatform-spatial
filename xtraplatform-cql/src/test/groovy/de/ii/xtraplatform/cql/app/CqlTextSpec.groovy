@@ -2034,4 +2034,29 @@ class CqlTextSpec extends Specification {
         noExceptionThrown()
     }
 
+
+    def 'a quoted date, timestamp or two dots is a character literal'() {
+        when: 'reading text'
+        Cql2Expression actual = cql.read(cqlText, Cql.Format.TEXT)
+
+        then:
+        actual == expected
+
+        where:
+        cqlText                                    | expected
+        "name = '2016-11-13'"                      | de.ii.xtraplatform.cql.domain.Eq.of(Property.of("name"), de.ii.xtraplatform.cql.domain.ScalarLiteral.of("2016-11-13"))
+        "name = '2016-11-13T12:00:00Z'"            | de.ii.xtraplatform.cql.domain.Eq.of(Property.of("name"), de.ii.xtraplatform.cql.domain.ScalarLiteral.of("2016-11-13T12:00:00Z"))
+        "name = '..'"                              | de.ii.xtraplatform.cql.domain.Eq.of(Property.of("name"), de.ii.xtraplatform.cql.domain.ScalarLiteral.of(".."))
+        "name IN ('2016-11-13','x')"               | In.of("name", de.ii.xtraplatform.cql.domain.ScalarLiteral.of("2016-11-13"), de.ii.xtraplatform.cql.domain.ScalarLiteral.of("x"))
+        "name LIKE '2016-11-13'"                   | de.ii.xtraplatform.cql.domain.Like.of("name", de.ii.xtraplatform.cql.domain.ScalarLiteral.of("2016-11-13"))
+    }
+
+    def 'a quoted date is still a date in a date or an interval'() {
+        when: 'reading text'
+        Cql2Expression actual = cql.read("T_INTERSECTS(event, INTERVAL('2016-11-13','..')) AND begin = DATE('2016-11-13')", Cql.Format.TEXT)
+
+        then:
+        cql.write(actual, Cql.Format.TEXT) == "T_INTERSECTS(event, INTERVAL('2016-11-13','..')) AND begin = DATE('2016-11-13')"
+    }
+
 }
