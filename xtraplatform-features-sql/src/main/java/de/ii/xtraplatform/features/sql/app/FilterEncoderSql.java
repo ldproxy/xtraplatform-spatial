@@ -66,6 +66,7 @@ import de.ii.xtraplatform.features.sql.domain.SchemaSql.PropertyTypeInfo;
 import de.ii.xtraplatform.features.sql.domain.SqlDialect;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn.Operation;
+import de.ii.xtraplatform.features.sql.domain.SqlQueryJoin;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping;
 import de.ii.xtraplatform.features.sql.domain.SqlQuerySchema;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryTable;
@@ -945,6 +946,17 @@ public class FilterEncoderSql {
 
   public Optional<String> encodeRelationFilter2(
       Optional<List<? extends SqlQueryTable>> table, Optional<Cql2Expression> cqlFilter) {
+    return encodeRelationFilter2(table, cqlFilter, null);
+  }
+
+  /**
+   * @param mapping the mapping of the queried type, used to resolve the properties of a nested user
+   *     filter to the columns of the joined table; may be null if the filter only uses column names
+   */
+  private Optional<String> encodeRelationFilter2(
+      Optional<List<? extends SqlQueryTable>> table,
+      Optional<Cql2Expression> cqlFilter,
+      SqlQueryMapping mapping) {
     if (table.isEmpty()) {
       return Optional.empty();
     }
@@ -961,16 +973,16 @@ public class FilterEncoderSql {
       return Optional.empty();
     }
     if (targetFilter.isPresent() && cqlFilter.isEmpty()) {
-      return Optional.of(encodeNested(null, targetFilter.get(), table.get(), false));
+      return Optional.of(encodeNested(mapping, targetFilter.get(), table.get(), false));
     }
     if (targetFilter.isEmpty() && cqlFilter.isPresent()) {
-      return Optional.of(encodeNested(null, cqlFilter.get(), table.get(), true));
+      return Optional.of(encodeNested(mapping, cqlFilter.get(), table.get(), true));
     }
 
     // NOTE: add AND to encoded filters so that isUserFilter is unambiguous
     Cql2Expression mergedFilter = And.of(targetFilter.get(), cqlFilter.get());
 
-    return Optional.of(encodeNested(null, mergedFilter, table.get(), true));
+    return Optional.of(encodeNested(mapping, mergedFilter, table.get(), true));
   }
 
   /** The valid target types of a property in a mapping, or empty if they are not constrained. */
@@ -2408,7 +2420,8 @@ public class FilterEncoderSql {
               table.first(),
               aliases,
               userFilterTable,
-              encodeRelationFilter2(userFilterTable.map(SqlQuerySchema::getRelations), userFilter),
+              encodeRelationFilter2(
+                  userFilterTable.map(SqlQuerySchema::getRelations), userFilter, mapping),
               ignoreInstanceFilter,
               false,
               FilterEncoderSql.this);
@@ -3589,7 +3602,8 @@ public class FilterEncoderSql {
                   !isUserFilter && allowColumnFallback)
               .first();*/
 
-      String qualifiedColumn = getQualifiedColumn(propertyName);
+      String qualifiedColumn =
+          resolveUserFilterProperty(propertyName).orElseGet(() -> getQualifiedColumn(propertyName));
 
       // NOPMD - TODO: support nested mapping filters
       if (qualifiedColumn.startsWith(ROUTE_SEGMENT)) {
@@ -3597,6 +3611,41 @@ public class FilterEncoderSql {
       }
 
       return String.format(PLACEHOLDER_PAIR, qualifiedColumn);
+    }
+
+    /**
+     * The properties of a nested user filter like {@code a[b = 'x'].c} are feature schema paths
+     * ({@code a.b}), not column names. Resolve them via the mapping to the column of the joined
+     * table, which may have a different name than the property.
+     */
+    private Optional<String> resolveUserFilterProperty(String propertyName) {
+      if (!isUserFilter || Objects.isNull(super.mapping) || tablePath.isEmpty()) {
+        return Optional.empty();
+      }
+
+      return super.mapping
+          .getColumnForValue(propertyName)
+          .filter(
+              tableColumn ->
+                  Objects.equals(
+                      tableColumn.first().getName(),
+                      getTargetName(tablePath.get(tablePath.size() - 1))))
+          .map(
+              tableColumn -> {
+                // alias of the joined table without the nesting prefix, JoinGenerator adds it
+                List<String> aliases = AliasGenerator.getAliases(tableColumn.first());
+                return getQualifiedColumn(
+                        tableColumn.first(),
+                        tableColumn.second(),
+                        propertyName,
+                        aliases.get(aliases.size() - 1),
+                        false)
+                    .first();
+              });
+    }
+
+    private String getTargetName(SqlQueryTable table) {
+      return table instanceof SqlQueryJoin ? ((SqlQueryJoin) table).getTarget() : table.getName();
     }
 
     private String getQualifiedColumn(String propertyName) {
