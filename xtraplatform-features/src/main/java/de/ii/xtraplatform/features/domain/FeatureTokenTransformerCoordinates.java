@@ -11,10 +11,9 @@ import de.ii.xtraplatform.crs.domain.CrsTransformer;
 import de.ii.xtraplatform.crs.domain.CrsTransformerFactory;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.geometries.domain.Geometry;
-import de.ii.xtraplatform.geometries.domain.transform.CoordinatesTransformation;
 import de.ii.xtraplatform.geometries.domain.transform.CoordinatesTransformer;
 import de.ii.xtraplatform.geometries.domain.transform.ImmutableCrsTransform;
-import de.ii.xtraplatform.geometries.domain.transform.ImmutableSimplifyLine;
+import de.ii.xtraplatform.geometries.domain.transform.SimplifyGeometry;
 import java.util.Optional;
 
 public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer {
@@ -80,8 +79,6 @@ public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer 
 
   private void transformToTargetCrs(
       ModifiableContext<FeatureSchema, SchemaMapping> context, Geometry<?> geometry) {
-    CoordinatesTransformation next = null;
-
     // A SECONDARY_GEOMETRY is always forced to WGS84 longitude/latitude, not the target CRS
     boolean isSecondaryGeometry =
         context.schema().filter(SchemaBase::isSecondaryGeometry).isPresent();
@@ -93,18 +90,25 @@ public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer 
       maxAllowableOffset =
           wgs84MaxAllowableOffset(maxAllowableOffset, crsTransformerTargetCrs, crsTransformerWgs84);
     }
-    if (maxAllowableOffset > 0) {
-      next = ImmutableSimplifyLine.of(Optional.empty(), maxAllowableOffset);
-    }
 
     Optional<CrsTransformer> crsTransformer =
         isSecondaryGeometry ? crsTransformerWgs84 : crsTransformerTargetCrs;
-    if (crsTransformer.isPresent()) {
-      next = ImmutableCrsTransform.of(Optional.ofNullable(next), crsTransformer.get());
+    Geometry<?> transformed =
+        crsTransformer
+            .<Geometry<?>>map(
+                transformer ->
+                    geometry.accept(
+                        new CoordinatesTransformer(
+                            ImmutableCrsTransform.of(Optional.empty(), transformer))))
+            .orElse(geometry);
+
+    // the geometry is simplified in the target CRS, after the coordinates have been transformed
+    if (maxAllowableOffset > 0) {
+      transformed = transformed.accept(new SimplifyGeometry(maxAllowableOffset));
     }
 
-    if (next != null) {
-      context.setGeometry(geometry.accept(new CoordinatesTransformer(next)));
+    if (crsTransformer.isPresent() || maxAllowableOffset > 0) {
+      context.setGeometry(transformed);
     }
   }
 

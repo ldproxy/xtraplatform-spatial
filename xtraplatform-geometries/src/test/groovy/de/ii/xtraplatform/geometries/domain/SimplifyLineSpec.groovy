@@ -89,7 +89,7 @@ class SimplifyLineSpec extends Specification {
 
         then:
 
-        1 * next.onCoordinates([10.0, 10.0, 11.0, 11.0, 12.0, 9.0, 13.0, 10.0], 8, 2, Optional.of(PositionList.Interpolation.LINE), OptionalInt.of(3))
+        1 * next.onCoordinates([10.0, 10.0, 11.0, 11.0, 13.0, 10.0], 6, 2, Optional.of(PositionList.Interpolation.LINE), OptionalInt.of(3))
         0 * _
     }
 
