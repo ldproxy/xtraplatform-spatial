@@ -133,21 +133,21 @@ class StringTemplateFiltersSpec extends Specification {
     def 'urlEncode test'() {
         given:
         String template = "{{value | urlEncode}}"
-        String value = "query=foo&bar test"
+        String value = "query=foo&bar test+1"
         when:
         String result = StringTemplateFilters.applyTemplate(template, value)
         then:
-        result == "query%3Dfoo%26bar+test"
+        result == "query%3Dfoo%26bar%20test%2B1"
     }
 
     def 'urlencode test'() {
         given:
         String template = "{{value | urlencode}}"
-        String value = "query=foo&bar test"
+        String value = "query=foo&bar test+1"
         when:
         String result = StringTemplateFilters.applyTemplate(template, value)
         then:
-        result == "query%3Dfoo%26bar+test"
+        result == "query%3Dfoo%26bar%20test%2B1"
     }
 
     def 'markdown test'() {
@@ -201,7 +201,7 @@ class StringTemplateFiltersSpec extends Specification {
         when:
         String result = StringTemplateFilters.applyTemplate(template, value)
         then:
-        result == "query%3Dfoo%26bar+test"
+        result == "query%3Dfoo%26bar%20test"
     }
 
     def 'Template is empty'() {

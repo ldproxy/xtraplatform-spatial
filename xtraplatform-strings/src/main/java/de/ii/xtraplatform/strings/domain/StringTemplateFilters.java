@@ -182,7 +182,9 @@ public final class StringTemplateFilters {
             filteredValue = filteredValue.concat(parameters.get(0));
           } else if ("urlEncode".equals(filter) || "urlencode".equals(filter)) {
             try {
-              filteredValue = URLEncoder.encode(filteredValue, Charsets.UTF_8.toString());
+              // a space is written as %20, which is valid in a path and in a query, never as +
+              filteredValue =
+                  URLEncoder.encode(filteredValue, Charsets.UTF_8.toString()).replace("+", "%20");
             } catch (UnsupportedEncodingException e) {
               // ignore
             }
