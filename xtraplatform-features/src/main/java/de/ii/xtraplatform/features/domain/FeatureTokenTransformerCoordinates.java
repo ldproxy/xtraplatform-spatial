@@ -86,10 +86,15 @@ public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer 
     boolean isSecondaryGeometry =
         context.schema().filter(SchemaBase::isSecondaryGeometry).isPresent();
 
-    // since the secondary geometry is in WGS84, the offset may be in the wrong unit, so we skip
-    // simplification
-    if (context.query().getMaxAllowableOffset() > 0 && !isSecondaryGeometry) {
-      next = ImmutableSimplifyLine.of(Optional.empty(), context.query().getMaxAllowableOffset());
+    // the offset is in the unit of the target CRS; the secondary geometry is in WGS84, so the
+    // offset is converted
+    double maxAllowableOffset = context.query().getMaxAllowableOffset();
+    if (maxAllowableOffset > 0 && isSecondaryGeometry) {
+      maxAllowableOffset =
+          wgs84MaxAllowableOffset(maxAllowableOffset, crsTransformerTargetCrs, crsTransformerWgs84);
+    }
+    if (maxAllowableOffset > 0) {
+      next = ImmutableSimplifyLine.of(Optional.empty(), maxAllowableOffset);
     }
 
     Optional<CrsTransformer> crsTransformer =
@@ -101,5 +106,24 @@ public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer 
     if (next != null) {
       context.setGeometry(geometry.accept(new CoordinatesTransformer(next)));
     }
+  }
+
+  // the offset in the unit of WGS84; without a transformer to the target CRS, the target CRS is
+  // the native CRS, and without a transformer to WGS84, WGS84 is the native CRS
+  static double wgs84MaxAllowableOffset(
+      double maxAllowableOffset,
+      Optional<CrsTransformer> crsTransformerTargetCrs,
+      Optional<CrsTransformer> crsTransformerWgs84) {
+    double targetUnitInMeters =
+        crsTransformerTargetCrs
+            .map(CrsTransformer::getTargetUnitEquivalentInMeters)
+            .or(() -> crsTransformerWgs84.map(CrsTransformer::getSourceUnitEquivalentInMeters))
+            .orElse(1.0);
+    double wgs84UnitInMeters =
+        crsTransformerWgs84
+            .map(CrsTransformer::getTargetUnitEquivalentInMeters)
+            .or(() -> crsTransformerTargetCrs.map(CrsTransformer::getSourceUnitEquivalentInMeters))
+            .orElse(1.0);
+    return maxAllowableOffset * targetUnitInMeters / wgs84UnitInMeters;
   }
 }
