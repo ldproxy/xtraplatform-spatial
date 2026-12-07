@@ -193,7 +193,7 @@ class SqlRowVals implements SqlRow {
           Object id = result.getObject(currentCursor);
           if (Objects.isNull(id)) {
             sortKeys.add(null);
-            if (i >= queryOptions.getCustomSortKeys().size()) {
+            if (i >= queryOptions.getNumberOfCustomSortKeyColumns()) {
               throw new IllegalStateException(
                   String.format(
                       "Primary sort key %s of table %s may not be null.",
@@ -201,7 +201,7 @@ class SqlRowVals implements SqlRow {
             }
           } else if (id instanceof Comparable<?>) {
             sortKeys.add((Comparable<?>) id);
-            if (i >= queryOptions.getCustomSortKeys().size()) {
+            if (i >= queryOptions.getNumberOfCustomSortKeyColumns()) {
               ids.add((Comparable<?>) id);
             }
           } else {

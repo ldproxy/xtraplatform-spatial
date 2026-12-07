@@ -1,12 +1,12 @@
 - >-
-  SELECT A.created AS CSKEY_0, A.id AS SKEY, A.id
+  SELECT ROW_NUMBER() OVER (ORDER BY A.created,A.id) AS CSKEY_RANK, A.id AS SKEY, A.id
   FROM explorationsite A
-  ORDER BY 1,2
+  ORDER BY A.created,A.id
   LIMIT 10 OFFSET 10
 - >-
-  SELECT A.created AS CSKEY_0, A.id AS SKEY, C.id AS SKEY_1, C.id, C.projectname, C.id
+  SELECT RNK.CSKEY_RANK, A.id AS SKEY, C.id AS SKEY_1, C.id, C.projectname, C.id
   FROM explorationsite A
+  JOIN (SELECT AA.id AS SKEY, ROW_NUMBER() OVER (ORDER BY AA.created,AA.id) AS CSKEY_RANK FROM explorationsite AA ORDER BY AA.created,AA.id LIMIT 10 OFFSET 10) RNK ON (A.id=RNK.SKEY)
   JOIN explorationsite_task B ON (A.id=B.explorationsite_fk)
   JOIN task C ON (B.task_fk=C.id)
-  WHERE (A.id IN (SELECT AA.id FROM explorationsite AA ORDER BY AA.created,AA.id LIMIT 10 OFFSET 10))
   ORDER BY 1,2,3

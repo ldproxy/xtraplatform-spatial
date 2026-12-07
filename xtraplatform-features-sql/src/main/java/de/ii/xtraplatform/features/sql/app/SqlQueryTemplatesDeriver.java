@@ -21,6 +21,7 @@ import de.ii.xtraplatform.features.sql.domain.ImmutableSqlQueryMapping;
 import de.ii.xtraplatform.features.sql.domain.SqlDialect;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryJoin;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping;
+import de.ii.xtraplatform.features.sql.domain.SqlQueryOptions;
 import de.ii.xtraplatform.features.sql.domain.SqlQuerySchema;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryTable;
 import java.sql.Timestamp;
@@ -39,6 +40,8 @@ public class SqlQueryTemplatesDeriver {
 
   private static final String SKEY = "SKEY";
   private static final String CSKEY = "CSKEY";
+  private static final String RANK = SqlQueryOptions.RANK_SORT_KEY;
+  private static final String RANK_ALIAS = "RNK";
   private static final String TAB = "  ";
 
   private final SqlDialect sqlDialect;
@@ -159,10 +162,18 @@ public class SqlQueryTemplatesDeriver {
     };
   }
 
+  private static String qualified(String alias, String column) {
+    return String.format("%s.%s", alias, column);
+  }
+
   private static String getSortColumn(String alias, SortKey sortKey, int i) {
+    return String.format("%s AS CSKEY_%d", getSortExpression(alias, sortKey), i);
+  }
+
+  private static String getSortExpression(String alias, SortKey sortKey) {
     return sortKey.getField().startsWith("(")
-        ? String.format("(%s.%s AS CSKEY_%d", alias, sortKey.getField().substring(1), i)
-        : String.format("%s.%s AS CSKEY_%d", alias, sortKey.getField(), i);
+        ? String.format("(%s.%s", alias, sortKey.getField().substring(1))
+        : qualified(alias, sortKey.getField());
   }
 
   ValueQueryTemplate createValueQueryTemplate(SqlQuerySchema schema, SqlQueryMapping mapping) {
@@ -197,6 +208,9 @@ public class SqlQueryTemplatesDeriver {
     };
   }
 
+  // With custom sort keys, the rows of the value queries of a feature type are merged by the rank
+  // of the feature in the requested sort order, computed by the database. Comparing the values of
+  // the sort keys in Java instead would require the collation of the database.
   private String getTableQuery(
       SqlQuerySchema schema,
       Optional<String> whereClause,
@@ -214,7 +228,7 @@ public class SqlQueryTemplatesDeriver {
     }
     String mainTableSortKey = main.getSortKey();
     String mainTable = String.format("%s %s", mainTableName, aliases.get(0));
-    List<String> sortFields = getSortFields(schema, aliases, additionalSortKeys);
+    List<String> sortFields = getSortFields(schema, aliases, additionalSortKeys, mainTableSortKey);
 
     String columns =
         Stream.concat(
@@ -235,55 +249,104 @@ public class SqlQueryTemplatesDeriver {
     String where = whereClause.map(w -> " WHERE " + w).orElse("");
     String paging = pagingClause.filter(p -> join.isEmpty()).orElse("");
 
-    if (!join.isEmpty() && pagingClause.isPresent()) {
-      StringBuilder where2 = new StringBuilder(" WHERE ");
-      List<String> aliasesNested = AliasGenerator.getAliases(schema, where.isEmpty() ? 1 : 2);
-      String orderBy =
-          IntStream.range(0, sortFields.size())
-              .boxed()
-              .map(
-                  index -> {
-                    if (index < additionalSortKeys.size()
-                        && additionalSortKeys.get(index).getDirection() == Direction.DESCENDING) {
-                      return sortFields.get(index) + " DESC" + nullOrder;
-                    }
-                    return sortFields.get(index) + nullOrder;
-                  })
-              .filter(sortField -> sortField.startsWith("A."))
-              .map(sortField -> sortField.replace("A.", aliasesNested.get(0) + "."))
-              .map(sortField -> sortField.replaceAll(" AS \\w+", ""))
-              .collect(Collectors.joining(","));
-      where2.append(
-          String.format(
-              "(A.%3$s IN (SELECT %2$s.%3$s FROM %1$s %2$s%4$s ORDER BY %5$s%6$s))",
-              mainTableName,
-              aliasesNested.get(0),
-              mainTableSortKey,
-              where
-                  .replace("(A.", "(" + aliasesNested.get(0) + ".")
-                  .replace(" A.", " " + aliasesNested.get(0) + "."),
-              orderBy,
-              pagingClause.get()));
+    if (!join.isEmpty() && !additionalSortKeys.isEmpty()) {
+      return getRankedJoinQuery(
+          schema,
+          mainTableName,
+          where,
+          pagingClause,
+          additionalSortKeys,
+          columns,
+          sortFields.size(),
+          join);
+    }
 
-      where = where2.toString();
+    if (!join.isEmpty() && pagingClause.isPresent()) {
+      where = getPagedJoinWhere(schema, mainTableName, where, pagingClause.get());
     }
 
     String orderBy =
-        IntStream.rangeClosed(1, sortFields.size())
-            .boxed()
-            .map(
-                index -> {
-                  if (index <= additionalSortKeys.size()
-                      && additionalSortKeys.get(index - 1).getDirection() == Direction.DESCENDING) {
-                    return index + " DESC" + nullOrder;
-                  }
-                  return index + nullOrder;
-                })
-            .collect(Collectors.joining(","));
+        additionalSortKeys.isEmpty()
+            ? IntStream.rangeClosed(1, sortFields.size())
+                .mapToObj(index -> index + nullOrder)
+                .collect(Collectors.joining(","))
+            // the order of the rank, so that an index of the sort keys can be used
+            : getRankOrder(aliases.get(0), additionalSortKeys, mainTableSortKey);
 
     return String.format(
         "SELECT %s FROM %s%s%s%s ORDER BY %s%s",
         columns, mainTable, join.isEmpty() ? "" : " ", join, where, orderBy, paging);
+  }
+
+  // the features of the page are selected in a sub-query, the filter applies there
+  private String getPagedJoinWhere(
+      SqlQuerySchema schema, String mainTableName, String where, String pagingClause) {
+    String nestedAlias = AliasGenerator.getAliases(schema, where.isEmpty() ? 1 : 2).get(0);
+    return String.format(
+        " WHERE (A.%3$s IN (SELECT %2$s.%3$s FROM %1$s %2$s%4$s ORDER BY %2$s.%3$s%5$s%6$s))",
+        mainTableName,
+        nestedAlias,
+        schema.getRelations().get(0).getSortKey(),
+        toNestedWhere(where, nestedAlias),
+        nullOrder,
+        pagingClause);
+  }
+
+  // the features of the page with their rank are joined as a sub-query, the filter applies there
+  private String getRankedJoinQuery(
+      SqlQuerySchema schema,
+      String mainTableName,
+      String where,
+      Optional<String> pagingClause,
+      List<SortKey> additionalSortKeys,
+      String columns,
+      int numberOfSortFields,
+      String join) {
+    SqlQueryTable main = schema.getRelations().get(0);
+    List<String> aliases = AliasGenerator.getAliases(schema);
+    String nestedAlias = AliasGenerator.getAliases(schema, where.isEmpty() ? 1 : 2).get(0);
+    String rankOrder = getRankOrder(nestedAlias, additionalSortKeys, main.getSortKey());
+    String rankQuery =
+        String.format(
+            "SELECT %2$s.%3$s AS %4$s, ROW_NUMBER() OVER (ORDER BY %5$s) AS %6$s FROM %1$s %2$s%7$s%8$s",
+            mainTableName,
+            nestedAlias,
+            main.getSortKey(),
+            SKEY,
+            rankOrder,
+            RANK,
+            toNestedWhere(where, nestedAlias),
+            pagingClause.map(p -> " ORDER BY " + rankOrder + p).orElse(""));
+
+    return String.format(
+        "SELECT %1$s FROM %2$s %3$s JOIN (%4$s) %5$s ON (%3$s.%6$s=%5$s.%7$s) %8$s ORDER BY %9$s",
+        columns,
+        mainTableName,
+        aliases.get(0),
+        rankQuery,
+        RANK_ALIAS,
+        main.getSortKey(),
+        SKEY,
+        join,
+        IntStream.rangeClosed(1, numberOfSortFields)
+            .mapToObj(String::valueOf)
+            .collect(Collectors.joining(",")));
+  }
+
+  private static String toNestedWhere(String where, String nestedAlias) {
+    return where.replace("(A.", "(" + nestedAlias + ".").replace(" A.", " " + nestedAlias + ".");
+  }
+
+  private String getRankOrder(String alias, List<SortKey> sortKeys, String mainTableSortKey) {
+    return Stream.concat(
+            sortKeys.stream()
+                .map(
+                    sortKey ->
+                        getSortExpression(alias, sortKey)
+                            + (sortKey.getDirection() == Direction.DESCENDING ? " DESC" : "")
+                            + nullOrder),
+            Stream.of(qualified(alias, mainTableSortKey)))
+        .collect(Collectors.joining(","));
   }
 
   private Optional<String> toWhereClause(
@@ -349,11 +412,11 @@ public class SqlQueryTemplatesDeriver {
   private String getSkeyExpression(
       String alias, SqlQueryTable table, boolean useRowNumberForNonUnique) {
     if (table.isSortKeyUnique()) {
-      return String.format("%s.%s", alias, table.getSortKey());
+      return qualified(alias, table.getSortKey());
     }
 
     if (!useRowNumberForNonUnique) {
-      return String.format("%s.%s", alias, table.getSortKey());
+      return qualified(alias, table.getSortKey());
     }
 
     return String.format("ROW_NUMBER() OVER (ORDER BY %s.%s)", alias, table.getSortKey());
@@ -366,11 +429,21 @@ public class SqlQueryTemplatesDeriver {
   }
 
   private List<String> getSortFields(
-      SqlQuerySchema schema, List<String> aliases, List<SortKey> additionalSortKeys) {
+      SqlQuerySchema schema,
+      List<String> aliases,
+      List<SortKey> additionalSortKeys,
+      String mainTableSortKey) {
 
+    // a single column with the rank of the feature in the requested sort order, see getTableQuery
     Stream<String> customSortKeys =
-        IntStream.range(0, additionalSortKeys.size())
-            .mapToObj(i -> getSortColumn(aliases.get(0), additionalSortKeys.get(i), i));
+        additionalSortKeys.isEmpty()
+            ? Stream.empty()
+            : Stream.of(
+                schema.getRelations().isEmpty()
+                    ? String.format(
+                        "ROW_NUMBER() OVER (ORDER BY %s) AS %s",
+                        getRankOrder(aliases.get(0), additionalSortKeys, mainTableSortKey), RANK)
+                    : qualified(RANK_ALIAS, RANK));
 
     if (schema.getRelations().isEmpty()) {
       return Stream.concat(
