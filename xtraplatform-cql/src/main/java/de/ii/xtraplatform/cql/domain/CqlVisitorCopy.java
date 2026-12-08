@@ -46,6 +46,18 @@ public class CqlVisitorCopy implements CqlVisitor<CqlNode> {
           .build();
     }
 
+    if (scalarOperation instanceof InResultSetByGeometry) {
+      // keep the resolved producer context and the options, only the args are copied
+      return new ImmutableInResultSetByGeometry.Builder()
+          .from((InResultSetByGeometry) scalarOperation)
+          .args(
+              children.stream()
+                  .filter(child -> child instanceof Scalar)
+                  .map(child -> (Scalar) child)
+                  .toList())
+          .build();
+    }
+
     if (scalarOperation instanceof InResultSet) {
       // keep the resolved producer context, only the args are copied
       return new ImmutableInResultSet.Builder()

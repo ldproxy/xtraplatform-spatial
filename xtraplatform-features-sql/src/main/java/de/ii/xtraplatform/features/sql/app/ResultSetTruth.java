@@ -11,9 +11,11 @@ import de.ii.xtraplatform.cql.domain.And;
 import de.ii.xtraplatform.cql.domain.Cql2Expression;
 import de.ii.xtraplatform.cql.domain.CqlNode;
 import de.ii.xtraplatform.cql.domain.InResultSet;
+import de.ii.xtraplatform.cql.domain.InResultSetByGeometry;
 import de.ii.xtraplatform.cql.domain.InResultSetByKey;
 import de.ii.xtraplatform.cql.domain.Not;
 import de.ii.xtraplatform.cql.domain.Or;
+import de.ii.xtraplatform.cql.domain.ResultSetReference;
 import java.util.List;
 import java.util.Map;
 
@@ -54,8 +56,8 @@ final class ResultSetTruth {
       // as below: a materialized-empty set makes the semi-join always false
       return keys != null && keys.isEmpty() ? Truth.FALSE : Truth.UNKNOWN;
     }
-    if (node instanceof InResultSet) {
-      List<Object> values = materialized.get(((InResultSet) node).getSetName());
+    if (node instanceof InResultSet || node instanceof InResultSetByGeometry) {
+      List<Object> values = materialized.get(((ResultSetReference) node).getSetName());
       // a materialized-empty set makes the IN / A_OVERLAPS predicate always false; a non-empty or
       // not-yet-materialized (oversized) set is indeterminate at the query level
       return values != null && values.isEmpty() ? Truth.FALSE : Truth.UNKNOWN;
