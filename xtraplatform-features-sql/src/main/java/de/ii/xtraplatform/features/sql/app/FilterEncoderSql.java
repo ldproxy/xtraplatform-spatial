@@ -62,6 +62,7 @@ import de.ii.xtraplatform.crs.domain.CrsTransformer;
 import de.ii.xtraplatform.crs.domain.CrsTransformerFactory;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.features.domain.FeatureSchema;
+import de.ii.xtraplatform.features.domain.SchemaBase;
 import de.ii.xtraplatform.features.domain.SchemaConstraints;
 import de.ii.xtraplatform.features.domain.Tuple;
 import de.ii.xtraplatform.features.sql.domain.SchemaSql;
@@ -169,6 +170,12 @@ public class FilterEncoderSql {
   public static final String RESULT_SET_SHRUNK_COLUMN = ResultSetGeometryPredicate.SHRUNK_COLUMN;
 
   private static final String SQL_NEVER = "1 = 0";
+  // the SQL types a key value is converted to when the key parts of producer and consumer differ
+  private static final Map<SchemaBase.Type, String> KEY_CAST_TYPES =
+      Map.of(
+          SchemaBase.Type.INTEGER, "BIGINT",
+          SchemaBase.Type.FLOAT, "DOUBLE PRECISION",
+          SchemaBase.Type.STRING, "VARCHAR");
   private static final String SQL_AND = " AND ";
   private static final Pattern SEMI_JOIN =
       Pattern.compile("^A\\.(\\w+) IN \\((SELECT .*)\\)$", Pattern.DOTALL);
@@ -672,15 +679,14 @@ public class FilterEncoderSql {
   /**
    * Type of the value column of a result set, used to coerce and render its materialized values.
    */
-  public de.ii.xtraplatform.features.domain.SchemaBase.Type resultSetValueType(
-      InResultSet inResultSet) {
+  public SchemaBase.Type resultSetValueType(InResultSet inResultSet) {
     String producerType = inResultSet.getProducerType().orElseThrow();
     SqlQueryMapping producerMapping = mappingResolver.apply(producerType).orElseThrow();
     return (inResultSet.getProducerValues().isPresent()
             ? producerMapping.getColumnForValue(inResultSet.getProducerValues().get())
             : producerMapping.getColumnForId())
         .map(column -> column.second().getType())
-        .orElse(de.ii.xtraplatform.features.domain.SchemaBase.Type.STRING);
+        .orElse(SchemaBase.Type.STRING);
   }
 
   /** Column names a composite-key result set projects, one per key part in canonical part order. */
@@ -795,8 +801,7 @@ public class FilterEncoderSql {
   }
 
   /** Types of the key-part columns of a composite-key result set, in canonical part order. */
-  public List<de.ii.xtraplatform.features.domain.SchemaBase.Type> resultSetValueTypesByKey(
-      InResultSetByKey inResultSet) {
+  public List<SchemaBase.Type> resultSetValueTypesByKey(InResultSetByKey inResultSet) {
     String producerType = inResultSet.getProducerType().orElseThrow();
     SqlQueryMapping producerMapping = mappingResolver.apply(producerType).orElseThrow();
 
@@ -807,7 +812,7 @@ public class FilterEncoderSql {
                 producerMapping
                     .getColumnForValue(property)
                     .map(column -> column.second().getType())
-                    .orElse(de.ii.xtraplatform.features.domain.SchemaBase.Type.STRING))
+                    .orElse(SchemaBase.Type.STRING))
         .collect(Collectors.toList());
   }
 
@@ -3025,6 +3030,7 @@ public class FilterEncoderSql {
     @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
     private String encodeInResultSetByKey(InResultSetByKey inResultSet) {
       List<String> keyColumns = new ArrayList<>();
+      List<SchemaBase.Type> keyTypes = new ArrayList<>();
 
       for (Property property : inResultSet.getProperties()) {
         String name = property.getName().replaceAll(REGEX_STRIP_QUOTES, "");
@@ -3059,14 +3065,16 @@ public class FilterEncoderSql {
         }
 
         keyColumns.add(String.format(expression, "", ""));
+        keyTypes.add(column.second().getType());
       }
 
       List<String> valueColumns = resultSetValueColumns(inResultSet.getKeyNames().size());
+      List<String> keyValues = resultSetKeyValues(inResultSet, valueColumns, keyTypes);
 
       if (inResultSet.getMaterializedTable().isPresent()) {
         return existsInResultSet(
             String.format("%s %s", inResultSet.getMaterializedTable().get(), RESULT_SET_ALIAS),
-            valueColumns,
+            keyValues,
             keyColumns,
             "");
       }
@@ -3091,7 +3099,7 @@ public class FilterEncoderSql {
         return existsInResultSet(
             String.format(
                 "(VALUES %s) %s (%s)", values, RESULT_SET_ALIAS, String.join(", ", valueColumns)),
-            valueColumns,
+            keyValues,
             keyColumns,
             "");
       }
@@ -3105,7 +3113,7 @@ public class FilterEncoderSql {
 
       return existsInResultSet(
           String.format("%s %s", cteName, RESULT_SET_ALIAS),
-          valueColumns,
+          keyValues,
           keyColumns,
           outermost ? coll.renderWith(sqlDialect) + " " : "");
     }
@@ -3170,8 +3178,7 @@ public class FilterEncoderSql {
                               "Filter is invalid. The property '%s' of %s is unknown for this feature type.",
                               name, InResultSetByGeometry.TYPE)));
 
-      if (column.second().getType()
-          != de.ii.xtraplatform.features.domain.SchemaBase.Type.GEOMETRY) {
+      if (column.second().getType() != SchemaBase.Type.GEOMETRY) {
         throw new IllegalArgumentException(
             String.format(
                 "Filter is invalid. The property '%s' of %s is not a geometry.",
@@ -3197,22 +3204,42 @@ public class FilterEncoderSql {
     }
 
     private String existsInResultSet(
-        String fromClause, List<String> valueColumns, List<String> keyColumns, String with) {
+        String fromClause, List<String> values, List<String> keyColumns, String with) {
       StringBuilder conditions = new StringBuilder();
 
       for (int i = 0; i < keyColumns.size(); i++) {
         if (i > 0) {
           conditions.append(SQL_AND);
         }
-        conditions
-            .append(RESULT_SET_ALIAS)
-            .append('.')
-            .append(valueColumns.get(i))
-            .append(" = ")
-            .append(keyColumns.get(i));
+        conditions.append(values.get(i)).append(" = ").append(keyColumns.get(i));
       }
 
       return String.format("EXISTS (%sSELECT 1 FROM %s WHERE %s)", with, fromClause, conditions);
+    }
+
+    /**
+     * The values of the key parts in the result set, converted to the type of the key part of this
+     * feature type where the two differ, for example a number that the producing feature type holds
+     * as a string ("001") and this feature type as an integer (1). The key columns of this feature
+     * type stay unconverted, so that their indexes can be used.
+     */
+    private List<String> resultSetKeyValues(
+        InResultSetByKey inResultSet, List<String> valueColumns, List<SchemaBase.Type> keyTypes) {
+      List<SchemaBase.Type> producerTypes =
+          inResultSet.getProducerType().isPresent()
+              ? resultSetValueTypesByKey(inResultSet)
+              : keyTypes;
+      List<String> values = new ArrayList<>();
+      for (int i = 0; i < valueColumns.size(); i++) {
+        String value = RESULT_SET_ALIAS + "." + valueColumns.get(i);
+        values.add(
+            producerTypes.get(i) == keyTypes.get(i)
+                ? value
+                : Optional.ofNullable(KEY_CAST_TYPES.get(keyTypes.get(i)))
+                    .map(type -> String.format("CAST(%s AS %s)", value, type))
+                    .orElse(value));
+      }
+      return values;
     }
 
     @Override
