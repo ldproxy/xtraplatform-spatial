@@ -35,7 +35,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.threeten.extra.Interval;
 
-@SuppressWarnings({"PMD.GodClass", "PMD.CyclomaticComplexity", "PMD.TooManyMethods"})
+// CouplingBetweenObjects: the dialect is the hub that hands out the dialect-specific parts of the
+// SQL generation (such as its geometry tests), so it refers to each of their types
+@SuppressWarnings({
+  "PMD.GodClass",
+  "PMD.CyclomaticComplexity",
+  "PMD.TooManyMethods",
+  "PMD.CouplingBetweenObjects"
+})
 public class SqlDialectPgis implements SqlDialect {
 
   // the year of an ISO 8601 date, optionally signed, followed by the rest of the value
@@ -94,6 +101,16 @@ public class SqlDialectPgis implements SqlDialect {
   @Override
   public String dropResultSetTable(String name) {
     return String.format("DROP TABLE IF EXISTS %s", name);
+  }
+
+  @Override
+  public String createResultSetTableSpatialIndex(String name, String geometryColumn) {
+    return String.format("CREATE INDEX ON %s USING GIST (%s)", name, geometryColumn);
+  }
+
+  @Override
+  public Optional<SqlGeometryTests> getGeometryTests() {
+    return Optional.of(SqlGeometryTestsPgis.INSTANCE);
   }
 
   @Override

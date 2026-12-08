@@ -101,6 +101,26 @@ public final class CqlBuiltInFunctions {
                   argument(
                       "key", "Key of this feature type, one member per key part.", TYPE_STRING),
                   argument("resultSet", "Name of the result set.", TYPE_STRING)),
+              ImmutableList.of(TYPE_BOOLEAN)),
+          CustomFunction.ofQueryExpressionOnly(
+              InResultSetByGeometry.TYPE,
+              "Tests whether the geometry of a feature meets the geometry of at least one member "
+                  + "of a named result set of features. With a tolerance greater than zero, an area "
+                  + "geometry is selected if it intersects a member geometry shrunk by the "
+                  + "tolerance, a point or line geometry if it comes within the tolerance of a "
+                  + "member geometry; with a tolerance of zero, the geometries have to intersect. "
+                  + "Result sets are defined by other queries of the same query expression; this "
+                  + "function can therefore only be used within a query expression, not in a "
+                  + "standalone CQL2 filter, and it has no CQL2-Text encoding.",
+              ImmutableList.of(
+                  argument("geometry", "Geometry property of this feature type.", TYPE_GEOMETRY),
+                  argument("resultSet", "Name of the result set.", TYPE_STRING),
+                  argument(
+                      "options",
+                      "Optional: an object with the tolerance in the units of the storage CRS "
+                          + "('tolerance', default 0) and the geometry property of the features "
+                          + "of the result set ('geometry', default their primary geometry).",
+                      TYPE_STRING)),
               ImmutableList.of(TYPE_BOOLEAN)));
 
   private CqlBuiltInFunctions() {}

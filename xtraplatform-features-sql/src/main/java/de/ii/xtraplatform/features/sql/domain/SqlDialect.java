@@ -182,6 +182,19 @@ public interface SqlDialect {
     throw new UnsupportedOperationException();
   }
 
+  /**
+   * The geometry tests of a spatial selection against a result set ({@code inResultSetByGeometry}),
+   * or an empty optional if the dialect does not implement them.
+   */
+  default Optional<SqlGeometryTests> getGeometryTests() {
+    return Optional.empty();
+  }
+
+  /** DDL to add a spatial index on a geometry column of a materialized result-set table. */
+  default String createResultSetTableSpatialIndex(String name, String geometryColumn) {
+    throw new UnsupportedOperationException();
+  }
+
   String castToBigInt(int value);
 
   Optional<BoundingBox> parseExtent(String extent, EpsgCrs crs);
