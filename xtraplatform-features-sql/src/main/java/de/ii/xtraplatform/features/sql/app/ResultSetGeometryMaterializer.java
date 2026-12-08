@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -129,10 +130,10 @@ final class ResultSetGeometryMaterializer {
                         .run(filterEncoder.encodeResultSetExtent(withIds), SqlQueryOptions.single())
                         .join()
                         .stream()
-                        .findFirst()
                         .map(row -> row.getValues().get(0))
+                        .filter(Objects::nonNull)
                         .map(String::valueOf)
-                        .orElse(null)));
+                        .toList()));
 
     if (extent.isEmpty() || !dialect.supportsResultSetTables() || !tablePermission.getAsBoolean()) {
       return;

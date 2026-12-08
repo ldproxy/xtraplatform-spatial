@@ -56,6 +56,7 @@ import de.ii.xtraplatform.cql.domain.SpatialOperation;
 import de.ii.xtraplatform.cql.domain.Temporal;
 import de.ii.xtraplatform.cql.domain.TemporalLiteral;
 import de.ii.xtraplatform.cql.domain.TemporalOperation;
+import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.crs.domain.CrsInfo;
 import de.ii.xtraplatform.crs.domain.CrsTransformer;
 import de.ii.xtraplatform.crs.domain.CrsTransformerFactory;
@@ -156,15 +157,16 @@ public class FilterEncoderSql {
   // Alias of the result set in the semi-join of a composite-key predicate.
   private static final String RESULT_SET_ALIAS = "_rsk";
   // Alias of the member geometries in the semi-join of a spatial result-set predicate.
-  private static final String RESULT_SET_GEOMETRY_ALIAS = "_rsg";
+  private static final String RESULT_SET_GEOMETRY_ALIAS = ResultSetGeometryPredicate.ALIAS;
 
   /**
    * Column of the member geometries of a spatial result set, linearized in a materialized table.
    */
-  public static final String RESULT_SET_GEOMETRY_COLUMN = "rs_geometry";
+  public static final String RESULT_SET_GEOMETRY_COLUMN =
+      ResultSetGeometryPredicate.GEOMETRY_COLUMN;
 
   /** Column of the shrunk member geometries in a materialized table of a spatial result set. */
-  public static final String RESULT_SET_SHRUNK_COLUMN = "rs_shrunk";
+  public static final String RESULT_SET_SHRUNK_COLUMN = ResultSetGeometryPredicate.SHRUNK_COLUMN;
 
   private static final String SQL_NEVER = "1 = 0";
   private static final String SQL_AND = " AND ";
@@ -868,15 +870,25 @@ public class FilterEncoderSql {
   }
 
   /**
-   * Parses the extent returned by {@link #encodeResultSetExtent(InResultSetByGeometry)} into the
-   * minimum and maximum coordinates (minx, miny, maxx, maxy); an empty list if no member has a
-   * geometry.
+   * Parses the rows returned by {@link #encodeResultSetExtent(InResultSetByGeometry)} into the
+   * minimum and maximum coordinates (minx, miny, maxx, maxy) of their union; an empty list if no
+   * member has a geometry.
    */
-  public List<Double> parseResultSetExtent(String extent) {
-    return sqlDialect
-        .parseExtent(extent, nativeCrs)
-        .map(bbox -> List.of(bbox.getXmin(), bbox.getYmin(), bbox.getXmax(), bbox.getYmax()))
-        .orElse(List.of());
+  public List<Double> parseResultSetExtent(List<String> extents) {
+    // where the extent of the dialect is not an aggregate, there is one row per member
+    List<BoundingBox> boxes =
+        extents.stream()
+            .map(extent -> sqlDialect.parseExtent(extent, nativeCrs))
+            .flatMap(Optional::stream)
+            .toList();
+    if (boxes.isEmpty()) {
+      return List.of();
+    }
+    return List.of(
+        boxes.stream().mapToDouble(BoundingBox::getXmin).min().getAsDouble(),
+        boxes.stream().mapToDouble(BoundingBox::getYmin).min().getAsDouble(),
+        boxes.stream().mapToDouble(BoundingBox::getXmax).max().getAsDouble(),
+        boxes.stream().mapToDouble(BoundingBox::getYmax).max().getAsDouble());
   }
 
   /**
@@ -3087,90 +3099,52 @@ public class FilterEncoderSql {
     }
 
     /**
-     * A spatial result set is a semi-join on the member geometries: {@code EXISTS} a member whose
-     * geometry the geometry of the feature meets. The test is made per member, so it cannot be
-     * rewritten as a test against the union of the members, and negation yields {@code NOT EXISTS}.
-     * The member geometries come from a materialized table that holds them prepared (with a
-     * tolerance), or from the producer table, joined by the materialized ids or selected by the
-     * producing query. The extent of the members, when known, restricts the candidates of the
-     * consumer by its spatial index before any member is tested.
+     * The member geometries come from a materialized table that holds them prepared, or from the
+     * producer table, joined by the materialized ids or selected by the producing query.
      */
     private String encodeInResultSetByGeometry(InResultSetByGeometry inResultSet) {
-      SqlGeometryTests tests = geometryTests();
-
-      String geometry = consumerGeometryColumn(inResultSet);
-      double tolerance = inResultSet.getTolerance();
+      Tuple<String, String> consumer = consumerGeometry(inResultSet);
+      ResultSetGeometryPredicate predicate =
+          new ResultSetGeometryPredicate(
+              sqlDialect,
+              geometryTests(),
+              nativeCrs.getCode(),
+              spatialIndexes,
+              mapping.getMainTable().getName(),
+              consumer.second(),
+              consumer.first());
 
       if (inResultSet.getMaterializedValues().filter(List::isEmpty).isPresent()
           || inResultSet.getMaterializedExtent().filter(List::isEmpty).isPresent()) {
         return SQL_NEVER;
       }
-
-      String members;
-      String memberGeometry;
-      String memberLinearized;
-      String memberShrunk;
-      String with = "";
-
       if (inResultSet.getMaterializedGeometryTable().isPresent()) {
-        members =
-            String.format(
-                "%s %s",
-                inResultSet.getMaterializedGeometryTable().get(), RESULT_SET_GEOMETRY_ALIAS);
-        memberGeometry = RESULT_SET_GEOMETRY_ALIAS + "." + RESULT_SET_GEOMETRY_COLUMN;
-        memberLinearized = memberGeometry;
-        memberShrunk = RESULT_SET_GEOMETRY_ALIAS + "." + RESULT_SET_SHRUNK_COLUMN;
-      } else {
-        boolean outermost = collector == null;
-        CteCollector coll = outermost ? new CteCollector() : collector;
-        ResultSetGeometrySource source = ResultSetGeometrySource.of(inResultSet, mappingResolver);
-
-        members =
-            String.format(
-                "(SELECT %s AS %s FROM %s%s) %s",
-                source.geometryColumn(),
-                RESULT_SET_GEOMETRY_COLUMN,
-                source.from(),
-                resultSetGeometryCondition(inResultSet, source, coll),
-                RESULT_SET_GEOMETRY_ALIAS);
-        if (outermost && !coll.isEmpty()) {
-          with = coll.renderWith(sqlDialect) + " ";
-        }
-        memberGeometry = RESULT_SET_GEOMETRY_ALIAS + "." + RESULT_SET_GEOMETRY_COLUMN;
-        memberLinearized = tests.linearized(memberGeometry);
-        memberShrunk = tests.shrunk(memberLinearized, tolerance);
+        return predicate.withPreparedMembers(
+            inResultSet, inResultSet.getMaterializedGeometryTable().get());
       }
 
-      String linearized = tests.linearized(geometry);
-      String test =
-          tolerance > 0
-              ? String.format(
-                  "CASE WHEN %s THEN %s ELSE %s END",
-                  tests.areaPredicate(geometry),
-                  tests.intersects(linearized, memberShrunk),
-                  tests.withinDistance(linearized, memberLinearized, tolerance))
-              : tests.intersects(linearized, memberLinearized);
-
-      String exists =
+      boolean outermost = collector == null;
+      CteCollector coll = outermost ? new CteCollector() : collector;
+      ResultSetGeometrySource source = ResultSetGeometrySource.of(inResultSet, mappingResolver);
+      String select =
           String.format(
-              "EXISTS (%sSELECT 1 FROM %s WHERE %s AND %s)",
-              with, members, tests.bboxIntersects(memberGeometry, geometry, tolerance), test);
+              "SELECT %s AS %s FROM %s%s",
+              source.geometryColumn(),
+              RESULT_SET_GEOMETRY_COLUMN,
+              source.from(),
+              resultSetGeometryCondition(inResultSet, source, coll));
 
-      return inResultSet
-          .getMaterializedExtent()
-          .flatMap(
-              extent ->
-                  tests.bboxIntersectsEnvelope(
-                      geometry,
-                      new double[] {extent.get(0) - tolerance, extent.get(1) - tolerance},
-                      new double[] {extent.get(2) + tolerance, extent.get(3) + tolerance},
-                      nativeCrs.getCode()))
-          .map(prefilter -> String.format("(%s AND %s)", prefilter, exists))
-          .orElse(exists);
+      return predicate.withMembers(
+          inResultSet,
+          select,
+          outermost && !coll.isEmpty() ? coll.renderWith(sqlDialect) + " " : "");
     }
 
-    /** The geometry column of the consuming feature type, which must be on the main table. */
-    private String consumerGeometryColumn(InResultSetByGeometry inResultSet) {
+    /**
+     * The geometry of the consuming feature type, which must be a column of the main table: the
+     * qualified column and the name of the column.
+     */
+    private Tuple<String, String> consumerGeometry(InResultSetByGeometry inResultSet) {
       Property property = inResultSet.getProperty();
       String name = property.getName().replaceAll(REGEX_STRIP_QUOTES, "");
 
@@ -3207,7 +3181,7 @@ public class FilterEncoderSql {
                 name, InResultSetByGeometry.TYPE));
       }
 
-      return String.format(expression, "", "");
+      return Tuple.of(String.format(expression, "", ""), column.second().getName());
     }
 
     private String existsInResultSet(

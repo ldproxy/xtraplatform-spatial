@@ -41,6 +41,10 @@ class FilterEncoderSqlInResultSetByGeometrySpec extends Specification {
     FilterEncoderSql filterEncoder
     @Shared
     FilterEncoderSql filterEncoderWithoutGeometryTests
+    @Shared
+    FilterEncoderSql filterEncoderGpkg
+    @Shared
+    FilterEncoderSql filterEncoderGpkgWithRtree
 
     // the linearization of a geometry with arcs, as encoded for PostGIS
     static String L(String geometry) {
@@ -91,6 +95,10 @@ class FilterEncoderSqlInResultSetByGeometrySpec extends Specification {
 
         filterEncoder = new FilterEncoderSql(EpsgCrs.of(25832), new SqlDialectPgis(), null, null, cql, List.of(), null,
                 { type -> Optional.ofNullable(mappings[type]) } as Function)
+        filterEncoderGpkg = new FilterEncoderSql(EpsgCrs.of(25832), new SqlDialectGpkg(), null, null, cql, List.of(), null,
+                { type -> Optional.ofNullable(mappings[type]) } as Function)
+        filterEncoderGpkgWithRtree = new FilterEncoderSql(EpsgCrs.of(25832), new SqlDialectGpkg(), null, null, cql, List.of(), null,
+                { type -> Optional.ofNullable(mappings[type]) } as Function, Map.of("o31001.wkb_geometry", "fid"))
         def withoutGeometryTests = new SqlDialectGpkg() {
             @Override
             Optional<SqlGeometryTests> getGeometryTests() {
@@ -210,8 +218,11 @@ class FilterEncoderSqlInResultSetByGeometrySpec extends Specification {
         sql == "SELECT ST_Extent(A.wkb_geometry) FROM o11001 A WHERE A.objid IN ('a', 'b') AND A.endet IS NULL"
 
         and:
-        filterEncoder.parseResultSetExtent("BOX(100 200,300 400)") == [100d, 200d, 300d, 400d]
-        filterEncoder.parseResultSetExtent(null) == []
+        filterEncoder.parseResultSetExtent(["BOX(100 200,300 400)"]) == [100d, 200d, 300d, 400d]
+        filterEncoder.parseResultSetExtent([]) == []
+
+        and: 'where the extent is not an aggregate, the rows are united'
+        filterEncoder.parseResultSetExtent(["BOX(100 250,300 400)", "BOX(150 200,350 300)"]) == [100d, 200d, 350d, 400d]
     }
 
     def 'the prepared member geometries are linearized and shrunk once'() {
@@ -285,6 +296,41 @@ class FilterEncoderSqlInResultSetByGeometrySpec extends Specification {
         def e2 = thrown(IllegalArgumentException)
         e2.message.contains("'bez'")
         e2.message.contains("is not a geometry")
+    }
+
+    def 'GeoPackage: no linearization, a collapsed buffer is NULL, SpatiaLite predicates compare with 1'() {
+
+        when:
+        def sql = filterEncoderGpkg.encode(
+                fs(0.02d, { b -> b.materializedValues(["a"]).materializedExtent([100d, 200d, 300d, 400d]) }),
+                mappings["gebaeude"])
+
+        then:
+        sql == "(ST_EnvIntersects(A.wkb_geometry, 99.98, 199.98, 300.02, 400.02) = 1" +
+                " AND EXISTS (SELECT 1 FROM (SELECT A.wkb_geometry AS rs_geometry FROM o11001 A" +
+                " WHERE A.objid IN ('a') AND A.endet IS NULL) _rsg" +
+                " WHERE ST_EnvIntersects(_rsg.rs_geometry, ST_MinX(A.wkb_geometry) - 0.02, ST_MinY(A.wkb_geometry) - 0.02," +
+                " ST_MaxX(A.wkb_geometry) + 0.02, ST_MaxY(A.wkb_geometry) + 0.02) = 1" +
+                " AND CASE WHEN ST_Dimension(A.wkb_geometry) = 2" +
+                " THEN ST_Intersects(A.wkb_geometry, COALESCE(ST_Buffer(_rsg.rs_geometry, -0.02), _rsg.rs_geometry)) = 1" +
+                " ELSE ST_Distance(A.wkb_geometry, _rsg.rs_geometry) <= 0.02 END))"
+    }
+
+    def 'GeoPackage: the extent is looked up in the R-tree of the consuming feature type'() {
+
+        when:
+        def sql = filterEncoderGpkgWithRtree.encode(
+                fs(0.0d, { b -> b.materializedValues(["a"]).materializedExtent([100d, 200d, 300d, 400d]) }),
+                mappings["gebaeude"])
+
+        then:
+        sql == "(A.\"fid\" IN (SELECT id FROM \"rtree_o31001_wkb_geometry\" WHERE maxx >= 100.0 AND minx <= 300.0" +
+                " AND maxy >= 200.0 AND miny <= 400.0)" +
+                " AND EXISTS (SELECT 1 FROM (SELECT A.wkb_geometry AS rs_geometry FROM o11001 A" +
+                " WHERE A.objid IN ('a') AND A.endet IS NULL) _rsg" +
+                " WHERE ST_EnvIntersects(_rsg.rs_geometry, ST_MinX(A.wkb_geometry), ST_MinY(A.wkb_geometry)," +
+                " ST_MaxX(A.wkb_geometry), ST_MaxY(A.wkb_geometry)) = 1" +
+                " AND ST_Intersects(A.wkb_geometry, _rsg.rs_geometry) = 1))"
     }
 
     def 'a dialect without the geometry tests reports that the predicate is not supported'() {
