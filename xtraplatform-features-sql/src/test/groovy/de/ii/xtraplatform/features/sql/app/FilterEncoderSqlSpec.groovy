@@ -20,6 +20,7 @@ import de.ii.xtraplatform.blobs.domain.ResourceStore
 import de.ii.xtraplatform.cql.app.CqlFilterExamples
 import de.ii.xtraplatform.cql.app.CqlImpl
 import de.ii.xtraplatform.cql.domain.ScalarLiteral
+import de.ii.xtraplatform.cql.domain.In
 import de.ii.xtraplatform.cql.domain.IsNull
 import de.ii.xtraplatform.cql.domain.Not
 import de.ii.xtraplatform.cql.domain.AContainedBy
@@ -676,6 +677,20 @@ class FilterEncoderSqlSpec extends Specification {
 
         actual == expected
 
+    }
+
+    def 'a value is never in an empty list'() {
+
+        given:
+        def instanceContainer = QuerySchemaFixtures.SIMPLE_INTERVAL
+
+        when:
+        String empty = filterEncoder.encode(In.of("owner", List.of()), instanceContainer)
+        String notEmpty = filterEncoder.encode(Not.of(In.of("owner", List.of())), instanceContainer)
+
+        then:
+        empty == "1 = 0"
+        notEmpty == "NOT (1 = 0)"
     }
 
     def 'like test'() {
