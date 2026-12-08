@@ -1247,6 +1247,13 @@ public class FilterEncoderSql {
     return "1=0";
   }
 
+  private static boolean hasNoValues(In in) {
+    return in.getArgs().size() == 2
+        && in.getArgs().get(1) instanceof ArrayLiteral
+        && ((ArrayLiteral) in.getArgs().get(1)).getValue() instanceof List<?> values
+        && values.isEmpty();
+  }
+
   @SuppressWarnings({"PMD.GodClass", "PMD.CyclomaticComplexity", "PMD.TooManyMethods"})
   private class CqlToSql extends CqlToText {
 
@@ -1747,6 +1754,10 @@ public class FilterEncoderSql {
 
     @Override
     public String visit(In in, List<String> children) {
+      if (hasNoValues(in)) {
+        // a value is never in an empty list; "IN ()" is no valid SQL
+        return SQL_NEVER;
+      }
       String operator = SCALAR_OPERATORS.get(in.getClass());
 
       String mainExpression = children.get(0);
@@ -2238,14 +2249,15 @@ public class FilterEncoderSql {
       String operator = LOGICAL_OPERATORS.get(not.getClass());
 
       String operation = withoutSpatialIndexPredicates(children.get(0), acceleratedPredicates);
-      if (operation.contains(SQL_SELECT_START)) {
+      if (operation.contains(SQL_SELECT_START) || SQL_NEVER.equals(operation)) {
         // The child predicate is (or contains) an EXISTS-style semi-join on a joined property
         // (A.id IN (SELECT ... WHERE <predicate>)). The string surgery below would push the
         // negation into the subquery, negating the inner predicate (exists a related row that
         // does NOT match) instead of the whole predicate (NO related row matches): features
         // without any related row are dropped by the INNER join and multi-valued properties get
         // any- instead of all-semantics. Wrap instead — the outer operand (A.<sortKey>) is never
-        // null, so NOT (...) is the exact logical negation.
+        // null, so NOT (...) is the exact logical negation. An empty IN list is the constant
+        // "never" without an IN to replace.
         return negate(operation);
       }
       int pos = -1;
@@ -3223,6 +3235,10 @@ public class FilterEncoderSql {
 
     @Override
     public String visit(In in, List<String> children) {
+      if (hasNoValues(in)) {
+        // a value is never in an empty list; "IN ()" is no valid SQL
+        return SQL_NEVER;
+      }
       String operator = SCALAR_OPERATORS.get(in.getClass());
 
       String mainExpression = children.get(0);
@@ -3723,14 +3739,15 @@ public class FilterEncoderSql {
       String operator = LOGICAL_OPERATORS.get(not.getClass());
 
       String operation = withoutSpatialIndexPredicates(children.get(0), acceleratedPredicates);
-      if (operation.contains(SQL_SELECT_START)) {
+      if (operation.contains(SQL_SELECT_START) || SQL_NEVER.equals(operation)) {
         // The child predicate is (or contains) an EXISTS-style semi-join on a joined property
         // (A.id IN (SELECT ... WHERE <predicate>)). The string surgery below would push the
         // negation into the subquery, negating the inner predicate (exists a related row that
         // does NOT match) instead of the whole predicate (NO related row matches): features
         // without any related row are dropped by the INNER join and multi-valued properties get
         // any- instead of all-semantics. Wrap instead — the outer operand (A.<sortKey>) is never
-        // null, so NOT (...) is the exact logical negation.
+        // null, so NOT (...) is the exact logical negation. An empty IN list is the constant
+        // "never" without an IN to replace.
         return negate(operation);
       }
       int pos = -1;
