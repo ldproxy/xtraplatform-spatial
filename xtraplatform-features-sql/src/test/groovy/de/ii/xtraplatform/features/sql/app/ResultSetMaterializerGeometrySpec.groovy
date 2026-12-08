@@ -30,7 +30,9 @@ import de.ii.xtraplatform.features.json.app.DecoderFactoryJson
 import de.ii.xtraplatform.features.sql.domain.ImmutableQueryGeneratorSettings
 import de.ii.xtraplatform.features.sql.domain.ImmutableSqlPathDefaults
 import de.ii.xtraplatform.features.sql.domain.SqlClient
+import de.ii.xtraplatform.features.sql.domain.SqlDialect
 import de.ii.xtraplatform.features.sql.domain.SqlDialectPgis
+import de.ii.xtraplatform.features.sql.domain.SqlGeometryTests
 import de.ii.xtraplatform.features.sql.domain.SqlPathParser
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping
 import de.ii.xtraplatform.features.sql.domain.SqlRow
@@ -47,6 +49,10 @@ class ResultSetMaterializerGeometrySpec extends Specification {
     Map<String, SqlQueryMapping> mappings = [:]
     @Shared
     FilterEncoderSql filterEncoder
+    @Shared
+    SqlDialect dialectWithoutGeometryTests
+    @Shared
+    FilterEncoderSql filterEncoderWithoutGeometryTests
 
     def setupSpec() {
         def cql = new CqlImpl()
@@ -79,6 +85,21 @@ class ResultSetMaterializerGeometrySpec extends Specification {
 
         filterEncoder = new FilterEncoderSql(EpsgCrs.of(25832), new SqlDialectPgis(), null, null, cql, List.of(), null,
                 { type -> Optional.ofNullable(mappings[type]) } as Function)
+
+        // like Oracle: neither geometry tests nor result-set tables
+        dialectWithoutGeometryTests = new SqlDialectPgis() {
+            @Override
+            Optional<SqlGeometryTests> getGeometryTests() {
+                return Optional.empty()
+            }
+
+            @Override
+            boolean supportsResultSetTables() {
+                return false
+            }
+        }
+        filterEncoderWithoutGeometryTests = new FilterEncoderSql(EpsgCrs.of(25832), dialectWithoutGeometryTests, null, null, cql,
+                List.of(), null, { type -> Optional.ofNullable(mappings[type]) } as Function)
     }
 
     static InResultSetByGeometry fs(double tolerance) {
@@ -273,5 +294,54 @@ class ResultSetMaterializerGeometrySpec extends Specification {
 
         and:
         ((InResultSet) result.getQueries().get(0).getFilters().get(0)).getMaterializedValues().get() == ["g1", "g2"]
+    }
+
+    def 'a dialect without geometry tests materializes only the ids and then reports that the predicate is not supported'() {
+        given:
+        def sqlClient = Mock(SqlClient)
+        def created = []
+        def materializer = new ResultSetMaterializer({ -> sqlClient } as Supplier, filterEncoderWithoutGeometryTests, 100000,
+                dialectWithoutGeometryTests)
+
+        when:
+        def result = materializer.materialize(query(fs(0.02d)), created)
+
+        then: 'no extent and no table'
+        1 * sqlClient.run({ it.startsWith("SELECT A.objid FROM o11001 A WHERE A.bez = 'Flur 1'") }, _) >> rows("a")
+        0 * sqlClient.run(_, _)
+        created.isEmpty()
+
+        when:
+        def node = (InResultSetByGeometry) result.getQueries().get(0).getFilters().get(0)
+        filterEncoderWithoutGeometryTests.encode(node, mappings["gebaeude"])
+
+        then:
+        node.getMaterializedExtent().isEmpty()
+        node.getMaterializedGeometryTable().isEmpty()
+        def e = thrown(IllegalArgumentException)
+        e.message == "Filter is invalid. inResultSetByGeometry is not supported by this feature provider."
+    }
+
+    def 'a dialect without geometry tests rejects a spatial set in the filter of another producer before that producer runs'() {
+        given:
+        def geb = new ImmutableInResultSet.Builder()
+                .from(InResultSet.of("id", "geb"))
+                .producerType("gebaeude")
+                .producerFilter(fs(0.02d))
+                .build()
+        def sqlClient = Mock(SqlClient)
+        def created = []
+        def materializer = new ResultSetMaterializer({ -> sqlClient } as Supplier, filterEncoderWithoutGeometryTests, 100000,
+                dialectWithoutGeometryTests)
+
+        when:
+        materializer.materialize(query(geb), created)
+
+        then:
+        1 * sqlClient.run({ it.startsWith("SELECT A.objid FROM o11001 A") }, _) >> rows("a")
+        0 * sqlClient.run(_, _)
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("inResultSetByGeometry is not supported")
+        created.isEmpty()
     }
 }
