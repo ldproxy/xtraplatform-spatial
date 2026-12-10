@@ -66,6 +66,7 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
                 .putProperties2("gmd_rbz", prop("gdz__rbz"))
                 .putProperties2("gmd_krs", prop("gdz__krs"))
                 .putProperties2("gmd_gmd", prop("gdz__gem"))
+                .putProperties2("flr", prop("flr"))
                 .putProperties2("mat", new ImmutableFeatureSchema.Builder()
                         .sourcePath("[id=rid]o11001__mat/stm").type(Type.VALUE_ARRAY).valueType(Type.STRING))
                 .build()
@@ -77,6 +78,7 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
                 .putProperties2("gkz_rbz", prop("gkz__rbz"))
                 .putProperties2("gkz_krs", prop("gkz__krs"))
                 .putProperties2("gkz_gem", prop("gkz__gem"))
+                .putProperties2("fln", new ImmutableFeatureSchema.Builder().sourcePath("fln").type(Type.INTEGER))
                 .putProperties2("mat", new ImmutableFeatureSchema.Builder()
                         .sourcePath("[id=rid]o73005__mat/stm").type(Type.VALUE_ARRAY).valueType(Type.STRING))
                 .build()
@@ -186,6 +188,25 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
 
         then:
         types == [Type.STRING, Type.STRING, Type.STRING, Type.STRING]
+    }
+
+    def 'a key part that the producer holds as a string and the consumer as an integer is compared as an integer'() {
+
+        given: 'the Flur number as "001" in the producer and as 1 in the consumer'
+        def key = [land: Property.of("gkz_lan"), flur: Property.of("fln")]
+        def producerKey = [land: "gmd_lan", flur: "flr"]
+
+        when:
+        def inline = filterEncoder.encode(resolved(key, producerKey, { b -> b.materializedValues([["001", "06"]]) }),
+                mappings["gemeinde"])
+        def table = filterEncoder.encode(resolved(key, producerKey, { b -> b.materializedTable("_rs_mat_x") }),
+                mappings["gemeinde"])
+
+        then: 'only the result-set value is converted, the column of the consumer stays as it is'
+        inline == "EXISTS (SELECT 1 FROM (VALUES ('001', '06')) _rsk (rs_value_0, rs_value_1)" +
+                " WHERE CAST(_rsk.rs_value_0 AS BIGINT) = A.fln AND _rsk.rs_value_1 = A.gkz__lan)"
+        table == "EXISTS (SELECT 1 FROM _rs_mat_x _rsk" +
+                " WHERE CAST(_rsk.rs_value_0 AS BIGINT) = A.fln AND _rsk.rs_value_1 = A.gkz__lan)"
     }
 
     def 'a consumer key part that needs a join is rejected'() {

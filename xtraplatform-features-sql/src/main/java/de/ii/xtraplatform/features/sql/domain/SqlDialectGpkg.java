@@ -34,6 +34,11 @@ public class SqlDialectGpkg implements SqlDialect {
   }
 
   @Override
+  public Optional<SqlGeometryTests> getGeometryTests() {
+    return Optional.of(SqlGeometryTestsGpkg.INSTANCE);
+  }
+
+  @Override
   public String applyToWkt(String column, boolean forcePolygonCCW, boolean linearizeCurves) {
     if (!forcePolygonCCW) {
       return String.format("ST_AsText(%s)", column);
