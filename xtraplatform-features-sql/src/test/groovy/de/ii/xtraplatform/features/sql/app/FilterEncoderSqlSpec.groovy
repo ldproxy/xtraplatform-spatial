@@ -307,6 +307,35 @@ class FilterEncoderSqlSpec extends Specification {
 
     }
 
+    def 'spatial operation, function returning a geometry, no join'() {
+
+        given:
+        def instanceContainer = QuerySchemaFixtures.SIMPLE_GEOMETRY
+        def bufferFunction = CustomFunction.of("s_buffer", null, [
+                new ImmutableCql2FunctionArgument.Builder().name("geometry").addType("GEOMETRY").build(),
+                new ImmutableCql2FunctionArgument.Builder().name("distance").addType("FLOAT").build()
+        ], ["GEOMETRY"], 'ST_Buffer($geometry, $distance)')
+        def filterEncoderBuffer = new FilterEncoderSql(
+                OgcCrs.CRS84,
+                new SqlDialectPgis(),
+                null,
+                null,
+                new CqlImpl(),
+                [bufferFunction],
+                null)
+        def filter = CqlFilterExamples.EXAMPLE_16_FUNCTION
+
+        when:
+        String expected = "ST_Intersects(A.location, ST_Buffer(ST_GeomFromText('POLYGON((-10.0 -10.0,10.0 -10.0,10.0 10.0,-10.0 -10.0))',4326), -0.02))"
+
+        String actual = filterEncoderBuffer.encode(filter, instanceContainer)
+
+        then:
+
+        actual == expected
+
+    }
+
     def 'negated spatial operation, bbox, no join'() {
 
         given:

@@ -16,6 +16,7 @@ import de.ii.xtraplatform.cql.domain.Function
 import de.ii.xtraplatform.cql.domain.Parameter
 import de.ii.xtraplatform.cql.domain.Property
 import de.ii.xtraplatform.cql.domain.ScalarLiteral
+import de.ii.xtraplatform.cql.domain.SIntersects
 import de.ii.xtraplatform.jsonschema.domain.ImmutableJsonSchemaNumber
 import spock.lang.Shared
 import spock.lang.Specification
@@ -87,5 +88,24 @@ class CqlFunctionArgumentsSpec extends Specification {
 
         then:
         actual == Eq.ofFunction(Function.of("dwithin", [Property.of("geometrie"), ScalarLiteral.of(300)]), ScalarLiteral.of(true))
+    }
+
+    def 'a copying visitor replaces parameters in a function that is an operand of a spatial predicate'() {
+
+        given:
+        def parameter = Parameter.of("afstand", new ImmutableJsonSchemaNumber.Builder().build())
+        def filter = SIntersects.of(Property.of("geometrie"), Function.of("s_buffer", [Property.of("gebiet"), parameter]))
+        def resolver = new CqlVisitorCopy() {
+            @Override
+            CqlNode visit(Parameter p, List<CqlNode> children) {
+                return ScalarLiteral.of(-0.02d)
+            }
+        }
+
+        when:
+        def actual = filter.accept(resolver)
+
+        then:
+        actual == SIntersects.of(Property.of("geometrie"), Function.of("s_buffer", [Property.of("gebiet"), ScalarLiteral.of(-0.02d)]))
     }
 }

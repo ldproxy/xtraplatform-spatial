@@ -25,7 +25,11 @@ import org.immutables.value.Value;
  *     <p>#### Return Types
  *     <p>The return type determines how the function can be used in a CQL2 filter. Use `BOOLEAN`
  *     for functions that act as predicates (e.g. used directly as a filter condition), or `FLOAT`,
- *     `INTEGER`, `STRING` etc. for functions that are used as operands in comparisons.
+ *     `INTEGER`, `STRING` etc. for functions that are used as operands in comparisons. A function
+ *     that returns `GEOMETRY` can be used as an operand of a spatial predicate, e.g. a function
+ *     `S_BUFFER` with the expression `ST_Buffer($geometry, $distance)` in `S_INTERSECTS(geometry,
+ *     S_BUFFER(POLYGON((...)), -0.02))`. Geometry literals in the arguments are converted to the
+ *     native CRS of the provider; distances are in the units of the native CRS.
  *     <p>#### Expression
  *     <p>Use exactly one of the following:
  *     <p><code>
@@ -91,7 +95,12 @@ import org.immutables.value.Value;
  *     <p>Der Rückgabetyp bestimmt, wie die Funktion in einem CQL2-Filter verwendet werden kann.
  *     `BOOLEAN` für Funktionen, die als Prädikate fungieren (d.h. direkt als Filterbedingung
  *     genutzt werden), oder `FLOAT`, `INTEGER`, `STRING` etc. für Funktionen, die als Operanden in
- *     Vergleichen verwendet werden.
+ *     Vergleichen verwendet werden. Eine Funktion, die `GEOMETRY` zurückgibt, kann als Operand
+ *     eines räumlichen Prädikats verwendet werden, z.B. eine Funktion `S_BUFFER` mit dem Ausdruck
+ *     `ST_Buffer($geometry, $distance)` in `S_INTERSECTS(geometry, S_BUFFER(POLYGON((...)),
+ *     -0.02))`. Geometrie-Literale in den Argumenten werden in das native Koordinatenreferenzsystem
+ *     des Providers umgerechnet; Abstände sind in den Einheiten des nativen
+ *     Koordinatenreferenzsystems anzugeben.
  *     <p>#### Ausdruck
  *     <p>Es muss genau eines der folgenden Felder verwendet werden:
  *     <p><code>
