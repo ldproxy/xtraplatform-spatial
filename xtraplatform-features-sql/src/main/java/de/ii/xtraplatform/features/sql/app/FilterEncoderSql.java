@@ -156,7 +156,7 @@ public class FilterEncoderSql {
   private static final String SQL_FALSE = "1=0";
   private static final String FORMAT_IN = " IN %1$s";
   // Alias of the result set in the semi-join of a composite-key predicate.
-  private static final String RESULT_SET_ALIAS = "_rsk";
+  private static final String RESULT_SET_ALIAS = ResultSetKeyPredicate.ALIAS;
   // Alias of the member geometries in the semi-join of a spatial result-set predicate.
   private static final String RESULT_SET_GEOMETRY_ALIAS = ResultSetGeometryPredicate.ALIAS;
 
@@ -3021,11 +3021,8 @@ public class FilterEncoderSql {
     }
 
     /**
-     * A composite-key result set is a semi-join on several key parts at once. It is encoded as
-     * EXISTS rather than as a row-constructor IN so that the negation is exact: with IN, a NULL in
-     * any key part would make NOT IN unknown and drop the feature, although "this key is not a
-     * member" is what the filter asks for. EXISTS also keeps the three sources of a result set —
-     * materialized table, inlined values, re-derived producer — in one shape.
+     * A composite-key result set is a semi-join on several key parts at once, see {@link
+     * ResultSetKeyPredicate}.
      */
     @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
     private String encodeInResultSetByKey(InResultSetByKey inResultSet) {
@@ -3071,37 +3068,27 @@ public class FilterEncoderSql {
       List<String> valueColumns = resultSetValueColumns(inResultSet.getKeyNames().size());
       List<String> keyValues = resultSetKeyValues(inResultSet, valueColumns, keyTypes);
 
+      ResultSetKeyPredicate predicate = new ResultSetKeyPredicate(keyColumns);
+
       if (inResultSet.getMaterializedTable().isPresent()) {
-        return existsInResultSet(
-            String.format("%s %s", inResultSet.getMaterializedTable().get(), RESULT_SET_ALIAS),
-            keyValues,
-            keyColumns,
-            "");
+        return predicate.withMemberTable(inResultSet.getMaterializedTable().get(), keyValues, "");
       }
 
       if (inResultSet.getMaterializedValues().isPresent()) {
-        List<List<Object>> members = inResultSet.getMaterializedValues().get();
+        // a member with a null key part never matches, since null equals nothing
+        List<List<String>> members =
+            inResultSet.getMaterializedValues().get().stream()
+                .filter(member -> member.stream().noneMatch(Objects::isNull))
+                .map(member -> member.stream().map(FilterEncoderSql::renderInlineLiteral).toList())
+                .toList();
 
         if (members.isEmpty()) {
           return SQL_NEVER;
         }
 
-        String values =
-            members.stream()
-                .map(
-                    member ->
-                        member.stream()
-                            .map(FilterEncoderSql::renderInlineLiteral)
-                            .collect(Collectors.joining(", ")))
-                .map(member -> "(" + member + ")")
-                .collect(Collectors.joining(", "));
-
-        return existsInResultSet(
-            String.format(
-                "(VALUES %s) %s (%s)", values, RESULT_SET_ALIAS, String.join(", ", valueColumns)),
-            keyValues,
-            keyColumns,
-            "");
+        return members.size() <= ResultSetKeyPredicate.MEMBER_TUPLES_MAX
+            ? predicate.withMemberTuples(members, resultSetKeyCasts(inResultSet, keyTypes))
+            : predicate.withMemberValues(members, valueColumns, keyValues);
       }
 
       boolean outermost = collector == null;
@@ -3111,11 +3098,8 @@ public class FilterEncoderSql {
               inResultSet.getSetName(),
               () -> resultSetProducerSelectByKey(inResultSet, true, coll));
 
-      return existsInResultSet(
-          String.format("%s %s", cteName, RESULT_SET_ALIAS),
-          keyValues,
-          keyColumns,
-          outermost ? coll.renderWith(sqlDialect) + " " : "");
+      return predicate.withMemberTable(
+          cteName, keyValues, outermost ? coll.renderWith(sqlDialect) + " " : "");
     }
 
     /**
@@ -3203,20 +3187,6 @@ public class FilterEncoderSql {
       return Tuple.of(String.format(expression, "", ""), column.second().getName());
     }
 
-    private String existsInResultSet(
-        String fromClause, List<String> values, List<String> keyColumns, String with) {
-      StringBuilder conditions = new StringBuilder();
-
-      for (int i = 0; i < keyColumns.size(); i++) {
-        if (i > 0) {
-          conditions.append(SQL_AND);
-        }
-        conditions.append(values.get(i)).append(" = ").append(keyColumns.get(i));
-      }
-
-      return String.format("EXISTS (%sSELECT 1 FROM %s WHERE %s)", with, fromClause, conditions);
-    }
-
     /**
      * The values of the key parts in the result set, converted to the type of the key part of this
      * feature type where the two differ, for example a number that the producing feature type holds
@@ -3225,21 +3195,33 @@ public class FilterEncoderSql {
      */
     private List<String> resultSetKeyValues(
         InResultSetByKey inResultSet, List<String> valueColumns, List<SchemaBase.Type> keyTypes) {
+      List<Optional<String>> casts = resultSetKeyCasts(inResultSet, keyTypes);
+      List<String> values = new ArrayList<>();
+      for (int i = 0; i < valueColumns.size(); i++) {
+        String value = RESULT_SET_ALIAS + "." + valueColumns.get(i);
+        values.add(casts.get(i).map(type -> ResultSetKeyPredicate.cast(value, type)).orElse(value));
+      }
+      return values;
+    }
+
+    /**
+     * Per key part, the SQL type to convert a result-set value to, where the result set holds the
+     * key part in a different type than this feature type.
+     */
+    private List<Optional<String>> resultSetKeyCasts(
+        InResultSetByKey inResultSet, List<SchemaBase.Type> keyTypes) {
       List<SchemaBase.Type> producerTypes =
           inResultSet.getProducerType().isPresent()
               ? resultSetValueTypesByKey(inResultSet)
               : keyTypes;
-      List<String> values = new ArrayList<>();
-      for (int i = 0; i < valueColumns.size(); i++) {
-        String value = RESULT_SET_ALIAS + "." + valueColumns.get(i);
-        values.add(
+      List<Optional<String>> casts = new ArrayList<>();
+      for (int i = 0; i < keyTypes.size(); i++) {
+        casts.add(
             producerTypes.get(i) == keyTypes.get(i)
-                ? value
-                : Optional.ofNullable(KEY_CAST_TYPES.get(keyTypes.get(i)))
-                    .map(type -> String.format("CAST(%s AS %s)", value, type))
-                    .orElse(value));
+                ? Optional.empty()
+                : Optional.ofNullable(KEY_CAST_TYPES.get(keyTypes.get(i))));
       }
-      return values;
+      return casts;
     }
 
     @Override
