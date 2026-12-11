@@ -201,22 +201,23 @@ public class SqlClientRx implements SqlClient {
     // failover in a replicated cluster, for instance — can leave the driver waiting for the next
     // row forever, so no error is logged, no response is sent, and the connections the sub-query
     // holds stay held until the client gives up.
-    // The timeout is per element, not per stream, so a slow but progressing read is unaffected
+    // The timeout is per row, not per stream, so a slow but progressing read is unaffected
     // however long it runs in total; only a gap longer than the window ends the stream, with an
-    // error that does propagate. A database-side statement_timeout is no substitute: its error
-    // would be swallowed the same way.
+    // error that does propagate. The gap only counts while rows are requested: a read that has
+    // filled the buffer of its consumer and waits for its rows to be due is not stalled. A
+    // database-side statement_timeout is no substitute: its error would be swallowed the same way.
     flowable =
-        flowable.timeout(
+        ReadStallTimeout.apply(
+            flowable,
             READ_STALL_TIMEOUT_MINUTES,
             TimeUnit.MINUTES,
             Schedulers.computation(),
-            Flowable.error(
-                () ->
-                    new IllegalStateException(
-                        String.format(
-                            "The database delivered no row for %d minutes and the read was ended; "
-                                + "the statement is in the SQL debug log.",
-                            READ_STALL_TIMEOUT_MINUTES))));
+            () ->
+                new IllegalStateException(
+                    String.format(
+                        "The database delivered no row for %d minutes and the read was ended; "
+                            + "the statement is in the SQL debug log.",
+                        READ_STALL_TIMEOUT_MINUTES)));
 
     return Reactive.Source.publisher(flowable);
   }
