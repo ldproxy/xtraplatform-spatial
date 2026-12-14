@@ -13,6 +13,8 @@ import de.ii.xtraplatform.crs.domain.CoordinateTuple;
 import de.ii.xtraplatform.crs.domain.CoordinateTupleWithPrecision;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import java.util.Optional;
+import javax.measure.IncommensurableException;
+import javax.measure.UnconvertibleException;
 import javax.measure.Unit;
 import org.opengis.referencing.crs.CompoundCRS;
 import org.opengis.referencing.crs.CoordinateReferenceSystem;
@@ -162,6 +164,15 @@ public class CrsTransformerProj extends BoundingBoxTransformer {
   private double getUnitEquivalentInMeters(SingleCRS horizontalCrs, boolean isSource) {
     if (isSource ? isSourceMetric : isTargetMetric) {
       return 1;
+    }
+    // a projected CRS in another unit of length, e.g. feet
+    Unit<?> unit = horizontalCrs.getCoordinateSystem().getAxis(0).getUnit();
+    if (unit.isCompatible(Units.METRE)) {
+      try {
+        return unit.getConverterToAny(Units.METRE).convert(1.0);
+      } catch (IncommensurableException | UnconvertibleException e) {
+        return 1;
+      }
     }
     if (horizontalCrs.getDatum() instanceof GeodeticDatum) {
       return Math.PI

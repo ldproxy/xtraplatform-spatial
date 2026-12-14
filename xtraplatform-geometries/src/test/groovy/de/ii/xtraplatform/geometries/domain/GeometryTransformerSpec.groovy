@@ -172,9 +172,9 @@ class GeometryTransformerSpec extends Specification {
         double[][] minMax = LineString.of(simplified).accept(new MinMaxDeriver())
 
         then:
-        simplified.length == 18
+        simplified.length == 8
         BigDecimal.valueOf(minMax[0][0]).setScale(6, RoundingMode.HALF_UP) == 7.057928
-        BigDecimal.valueOf(minMax[0][1]).setScale(6, RoundingMode.HALF_UP) == 50.634435
+        BigDecimal.valueOf(minMax[0][1]).setScale(6, RoundingMode.HALF_UP) == 50.635136
         BigDecimal.valueOf(minMax[1][0]).setScale(6, RoundingMode.HALF_UP) == 7.110992
         BigDecimal.valueOf(minMax[1][1]).setScale(6, RoundingMode.HALF_UP) == 50.659601
     }

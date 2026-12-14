@@ -11,10 +11,9 @@ import de.ii.xtraplatform.crs.domain.CrsTransformer;
 import de.ii.xtraplatform.crs.domain.CrsTransformerFactory;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.geometries.domain.Geometry;
-import de.ii.xtraplatform.geometries.domain.transform.CoordinatesTransformation;
 import de.ii.xtraplatform.geometries.domain.transform.CoordinatesTransformer;
 import de.ii.xtraplatform.geometries.domain.transform.ImmutableCrsTransform;
-import de.ii.xtraplatform.geometries.domain.transform.ImmutableSimplifyLine;
+import de.ii.xtraplatform.geometries.domain.transform.SimplifyGeometry;
 import java.util.Optional;
 
 public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer {
@@ -80,26 +79,55 @@ public class FeatureTokenTransformerCoordinates extends FeatureTokenTransformer 
 
   private void transformToTargetCrs(
       ModifiableContext<FeatureSchema, SchemaMapping> context, Geometry<?> geometry) {
-    CoordinatesTransformation next = null;
-
     // A SECONDARY_GEOMETRY is always forced to WGS84 longitude/latitude, not the target CRS
     boolean isSecondaryGeometry =
         context.schema().filter(SchemaBase::isSecondaryGeometry).isPresent();
 
-    // since the secondary geometry is in WGS84, the offset may be in the wrong unit, so we skip
-    // simplification
-    if (context.query().getMaxAllowableOffset() > 0 && !isSecondaryGeometry) {
-      next = ImmutableSimplifyLine.of(Optional.empty(), context.query().getMaxAllowableOffset());
+    // the offset is in the unit of the target CRS; the secondary geometry is in WGS84, so the
+    // offset is converted
+    double maxAllowableOffset = context.query().getMaxAllowableOffset();
+    if (maxAllowableOffset > 0 && isSecondaryGeometry) {
+      maxAllowableOffset =
+          wgs84MaxAllowableOffset(maxAllowableOffset, crsTransformerTargetCrs, crsTransformerWgs84);
     }
 
     Optional<CrsTransformer> crsTransformer =
         isSecondaryGeometry ? crsTransformerWgs84 : crsTransformerTargetCrs;
-    if (crsTransformer.isPresent()) {
-      next = ImmutableCrsTransform.of(Optional.ofNullable(next), crsTransformer.get());
+    Geometry<?> transformed =
+        crsTransformer
+            .<Geometry<?>>map(
+                transformer ->
+                    geometry.accept(
+                        new CoordinatesTransformer(
+                            ImmutableCrsTransform.of(Optional.empty(), transformer))))
+            .orElse(geometry);
+
+    // the geometry is simplified in the target CRS, after the coordinates have been transformed
+    if (maxAllowableOffset > 0) {
+      transformed = transformed.accept(new SimplifyGeometry(maxAllowableOffset));
     }
 
-    if (next != null) {
-      context.setGeometry(geometry.accept(new CoordinatesTransformer(next)));
+    if (crsTransformer.isPresent() || maxAllowableOffset > 0) {
+      context.setGeometry(transformed);
     }
+  }
+
+  // the offset in the unit of WGS84; without a transformer to the target CRS, the target CRS is
+  // the native CRS, and without a transformer to WGS84, WGS84 is the native CRS
+  static double wgs84MaxAllowableOffset(
+      double maxAllowableOffset,
+      Optional<CrsTransformer> crsTransformerTargetCrs,
+      Optional<CrsTransformer> crsTransformerWgs84) {
+    double targetUnitInMeters =
+        crsTransformerTargetCrs
+            .map(CrsTransformer::getTargetUnitEquivalentInMeters)
+            .or(() -> crsTransformerWgs84.map(CrsTransformer::getSourceUnitEquivalentInMeters))
+            .orElse(1.0);
+    double wgs84UnitInMeters =
+        crsTransformerWgs84
+            .map(CrsTransformer::getTargetUnitEquivalentInMeters)
+            .or(() -> crsTransformerTargetCrs.map(CrsTransformer::getSourceUnitEquivalentInMeters))
+            .orElse(1.0);
+    return maxAllowableOffset * targetUnitInMeters / wgs84UnitInMeters;
   }
 }

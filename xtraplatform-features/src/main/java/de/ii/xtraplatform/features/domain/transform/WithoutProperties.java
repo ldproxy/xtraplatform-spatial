@@ -37,7 +37,7 @@ public class WithoutProperties implements SchemaVisitorTopDown<FeatureSchema, Fe
     if (!fields.isEmpty()
         && !parents.isEmpty()
         && !(parents.size() == 1 && schema.isId())
-        && !(fields.contains(getEffectiveSchema(schema, parents).getFullPathAsString())
+        && !(isSelected(getEffectiveSchema(schema, parents).getFullPathAsString())
             || visitedProperties.stream().anyMatch(Objects::nonNull))) {
       return null;
     }
@@ -46,6 +46,11 @@ public class WithoutProperties implements SchemaVisitorTopDown<FeatureSchema, Fe
         .from(schema)
         .propertyMap(asMap(visitedProperties, FeatureSchema::getFullPathAsString))
         .build();
+  }
+
+  // a property is selected by its path or by the path of an enclosing object
+  private boolean isSelected(String path) {
+    return fields.stream().anyMatch(field -> path.equals(field) || path.startsWith(field + "."));
   }
 
   private FeatureSchema getEffectiveSchema(FeatureSchema schema, List<FeatureSchema> parents) {

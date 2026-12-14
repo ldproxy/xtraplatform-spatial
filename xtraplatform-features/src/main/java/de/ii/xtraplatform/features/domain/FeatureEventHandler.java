@@ -401,7 +401,10 @@ public interface FeatureEventHandler<
                       typeQuery.getFields().isEmpty()
                           || typeQuery.getFields().contains("*")
                           || typeQuery.getFields().stream()
-                              .anyMatch(field -> field.startsWith(property)));
+                              .anyMatch(
+                                  field ->
+                                      field.startsWith(property)
+                                          || property.startsWith(field + ".")));
     }
 
     default boolean isRequired(T schema, List<T> parentSchemas) {

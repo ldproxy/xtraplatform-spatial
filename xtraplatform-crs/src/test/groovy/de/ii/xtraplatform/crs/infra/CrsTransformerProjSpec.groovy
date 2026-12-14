@@ -198,6 +198,21 @@ class CrsTransformerProjSpec extends Specification {
 
     }
 
+    def 'CRS transformer - unit equivalent in meters'() {
+        when:
+        def transformer = transformerFactory.getTransformer(sourceCrs, targetCrs).get()
+
+        then:
+        Math.abs(transformer.getTargetUnitEquivalentInMeters() - meters) < 1e-6
+
+        where:
+        sourceCrs         | targetCrs         || meters
+        EpsgCrs.of(25832) | EpsgCrs.of(3857)  || 1.0
+        EpsgCrs.of(25832) | OgcCrs.CRS84      || Math.PI / 180 * 6_378_137
+        EpsgCrs.of(25832) | EpsgCrs.of(2227)  || 1200 / 3937
+        EpsgCrs.of(25832) | EpsgCrs.of(2272)  || 1200 / 3937
+    }
+
     def 'CRS info test'() {
         expect:
         transformerFactory.isSupported(crs) == true
