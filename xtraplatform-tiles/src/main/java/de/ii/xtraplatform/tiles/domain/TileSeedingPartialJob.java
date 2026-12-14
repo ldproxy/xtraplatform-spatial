@@ -10,11 +10,11 @@ package de.ii.xtraplatform.tiles.domain;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import de.ii.xtralink.jobs.Identifiers.ProgressOperation;
-import de.ii.xtralink.jobs.PartialJobConfiguration;
 import de.ii.xtralink.jobs.ProgressUpdate;
 import de.ii.xtraplatform.tiles.app.FeatureEncoderMVT;
+import de.ii.xtraplatform.xtralink.domain.ImmutablePartialJobDefinition;
 import de.ii.xtraplatform.xtralink.domain.JobContext;
-import de.ii.xtraplatform.xtralink.domain.Jobs;
+import de.ii.xtraplatform.xtralink.domain.PartialJobDefinition;
 import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +29,7 @@ public interface TileSeedingPartialJob extends JobContext {
   String TYPE_MVT = TileSeedingJob.type("vector", "mvt");
   String TYPE_PNG = TileSeedingJob.type("raster", "png");
 
-  static PartialJobConfiguration of(
+  static PartialJobDefinition of(
       int priority,
       String tileProvider,
       String tileSet,
@@ -49,16 +49,10 @@ public interface TileSeedingPartialJob extends JobContext {
             .addAllSubMatrices(subMatrices)
             .build();
 
-    return Jobs.createPartial(
-        TYPE_MVT,
-        priority,
-        jobSetId,
-        details,
-        (int) details.getNumberOfTiles(),
-        progressUpdates(details));
+    return partialJob(TYPE_MVT, priority, jobSetId, details);
   }
 
-  static PartialJobConfiguration raster(
+  static PartialJobDefinition raster(
       int priority,
       String tileProvider,
       String tileSet,
@@ -78,13 +72,19 @@ public interface TileSeedingPartialJob extends JobContext {
             .storage(storageInfo)
             .build();
 
-    return Jobs.createPartial(
-        TYPE_PNG,
-        priority,
-        jobSetId,
-        details,
-        (int) details.getNumberOfTiles(),
-        progressUpdates(details));
+    return partialJob(TYPE_PNG, priority, jobSetId, details);
+  }
+
+  private static PartialJobDefinition partialJob(
+      String kind, int priority, String jobSetId, TileSeedingPartialJob details) {
+    return new ImmutablePartialJobDefinition.Builder()
+        .kind(kind)
+        .priority(priority)
+        .partOf(jobSetId)
+        .context(details)
+        .progressTotal((int) details.getNumberOfTiles())
+        .progressUpdates(progressUpdates(details))
+        .build();
   }
 
   // The queue applies the whole delta to every path, so per-level counts are only correct for a

@@ -10,14 +10,13 @@ package de.ii.xtraplatform.tiles.domain;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.google.common.collect.ImmutableMap;
-import de.ii.xtralink.jobs.JobConfiguration;
 import de.ii.xtraplatform.tiles.domain.ImmutableTileSeedingJob.Builder;
+import de.ii.xtraplatform.xtralink.domain.ImmutableJobDefinition;
 import de.ii.xtraplatform.xtralink.domain.JobContext.JobContextEntity;
+import de.ii.xtraplatform.xtralink.domain.JobDefinition;
 import de.ii.xtraplatform.xtralink.domain.JobInputs;
-import de.ii.xtraplatform.xtralink.domain.Jobs;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import javax.annotation.Nullable;
 import org.immutables.value.Value;
 
@@ -34,7 +33,7 @@ public interface TileSeedingJob extends JobInputs {
     return String.join(":", TYPE, String.join(":", parts));
   }
 
-  static JobConfiguration of(
+  static JobDefinition of(
       String tileProvider,
       Map<String, TileGenerationParameters> tileSets,
       boolean reseed,
@@ -45,19 +44,22 @@ public interface TileSeedingJob extends JobInputs {
             .tileSets(TilesetDetailsXL.of(tileSets))
             .isReseed(reseed)
             .build();
-    return Jobs.create(
-        TYPE,
-        priority,
-        LABEL,
-        String.format(" (Tilesets: %s)", tileSets.keySet()),
-        tileSeedingJob,
-        new JobContextEntity(tileProvider),
+    Map<String, Object> progressDetails =
         tileSeedingJob.getTileSets().entrySet().stream()
             .collect(
-                ImmutableMap.toImmutableMap(Map.Entry::getKey, e -> e.getValue().getProgress2())),
-        // setup queues the seeding partials itself, they depend on the tiles to seed
-        List.of(),
-        Optional.of(3600));
+                ImmutableMap.toImmutableMap(Map.Entry::getKey, e -> e.getValue().getProgress2()));
+
+    // no partials: setup queues the seeding partials itself, they depend on the tiles to seed
+    return new ImmutableJobDefinition.Builder()
+        .kind(TYPE)
+        .priority(priority)
+        .label(LABEL)
+        .description(String.format(" (Tilesets: %s)", tileSets.keySet()))
+        .inputs(tileSeedingJob)
+        .context(new JobContextEntity(tileProvider))
+        .progressDetails(progressDetails)
+        .ttlSeconds(3600)
+        .build();
   }
 
   String getTileProvider();

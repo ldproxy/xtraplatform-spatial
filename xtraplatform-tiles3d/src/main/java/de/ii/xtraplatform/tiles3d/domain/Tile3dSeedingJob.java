@@ -10,13 +10,11 @@ package de.ii.xtraplatform.tiles3d.domain;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.google.common.collect.ImmutableMap;
-import de.ii.xtralink.jobs.JobConfiguration;
+import de.ii.xtraplatform.xtralink.domain.ImmutableJobDefinition;
 import de.ii.xtraplatform.xtralink.domain.JobContext.JobContextEntity;
+import de.ii.xtraplatform.xtralink.domain.JobDefinition;
 import de.ii.xtraplatform.xtralink.domain.JobInputs;
-import de.ii.xtraplatform.xtralink.domain.Jobs;
-import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import org.immutables.value.Value;
 
 @Value.Immutable
@@ -32,26 +30,27 @@ public interface Tile3dSeedingJob extends JobInputs {
     return String.join(":", TYPE, String.join(":", parts));
   }
 
-  static JobConfiguration of(
+  static JobDefinition of(
       String tileProvider,
       Map<String, Tile3dGenerationParameters> tileSets,
       boolean reseed,
       int priority) {
-    return Jobs.create(
-        TYPE,
-        priority,
-        LABEL,
-        String.format(" (Tilesets: %s)", tileSets.keySet()),
-        new ImmutableTile3dSeedingJob.Builder()
-            .tileProvider(tileProvider)
-            .tileSets(Tileset3dDetails.of(tileSets))
-            .isReseed(reseed)
-            .build(),
-        new JobContextEntity(tileProvider),
-        Map.of(),
-        // setup queues the seeding partials itself, they depend on the tiles to seed
-        List.of(),
-        Optional.of(3600));
+    // no partials: setup queues the seeding partials itself, they depend on the tiles to seed
+    return new ImmutableJobDefinition.Builder()
+        .kind(TYPE)
+        .priority(priority)
+        .label(LABEL)
+        .description(String.format(" (Tilesets: %s)", tileSets.keySet()))
+        .inputs(
+            new ImmutableTile3dSeedingJob.Builder()
+                .tileProvider(tileProvider)
+                .tileSets(Tileset3dDetails.of(tileSets))
+                .isReseed(reseed)
+                .build())
+        .context(new JobContextEntity(tileProvider))
+        .progressDetails(Map.of())
+        .ttlSeconds(3600)
+        .build();
   }
 
   String getTileProvider();
