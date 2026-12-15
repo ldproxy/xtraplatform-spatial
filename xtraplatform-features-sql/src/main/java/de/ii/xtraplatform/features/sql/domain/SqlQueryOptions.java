@@ -22,6 +22,9 @@ import org.immutables.value.Value;
 @Value.Immutable
 public interface SqlQueryOptions extends FeatureProviderConnector.QueryOptions {
 
+  /** The name of the sort key column with the rank of a feature in the requested sort order. */
+  String RANK_SORT_KEY = "CSKEY_RANK";
+
   static SqlQueryOptions withColumnTypes(Class<?>... columnTypes) {
     return withColumnTypes(Arrays.asList(columnTypes));
   }
@@ -104,10 +107,19 @@ public interface SqlQueryOptions extends FeatureProviderConnector.QueryOptions {
     return false;
   }
 
+  /**
+   * With custom sort keys, the value queries select the rank of the feature in the requested sort
+   * order as a single sort key column, instead of the values of the custom sort keys.
+   */
+  @Value.Derived
+  default int getNumberOfCustomSortKeyColumns() {
+    return getCustomSortKeys().isEmpty() ? 0 : 1;
+  }
+
   @Value.Derived
   default List<String> getSortKeys() {
     return Stream.concat(
-            getCustomSortKeys().stream().map(SortKey::getField),
+            getCustomSortKeys().isEmpty() ? Stream.<String>empty() : Stream.of(RANK_SORT_KEY),
             getTableSchema()
                 .map(attributesContainer -> attributesContainer.getSortKeys().stream())
                 .orElse(Stream.empty()))
@@ -117,7 +129,9 @@ public interface SqlQueryOptions extends FeatureProviderConnector.QueryOptions {
   @Value.Derived
   default List<SortKey.Direction> getSortDirections() {
     return Stream.concat(
-            getCustomSortKeys().stream().map(SortKey::getDirection),
+            getCustomSortKeys().isEmpty()
+                ? Stream.<SortKey.Direction>empty()
+                : Stream.of(Direction.ASCENDING),
             getTableSchema()
                 .map(
                     attributesContainer ->

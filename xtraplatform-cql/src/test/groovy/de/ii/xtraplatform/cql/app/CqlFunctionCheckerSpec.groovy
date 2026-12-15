@@ -18,6 +18,7 @@ import de.ii.xtraplatform.cql.domain.ImmutableCql2FunctionArgument
 import de.ii.xtraplatform.cql.domain.Function
 import de.ii.xtraplatform.cql.domain.Property
 import de.ii.xtraplatform.cql.domain.ScalarLiteral
+import de.ii.xtraplatform.cql.domain.SIntersects
 import de.ii.xtraplatform.cql.domain.SpatialLiteral
 import de.ii.xtraplatform.cql.domain.TemporalLiteral
 import de.ii.xtraplatform.cql.infra.CqlIncompatibleTypes
@@ -224,6 +225,33 @@ class CqlFunctionCheckerSpec extends Specification {
 
         when:
         Function.of("IST_IN_BEREICH", ImmutableList.of(Property.of("geometry"), Property.of("id"))).accept(customVisitor)
+
+        then:
+        thrown CqlIncompatibleTypes
+    }
+
+    def 'Custom function returning a geometry: operand of a spatial predicate'() {
+        given:
+        def customFunctions = ImmutableList.of(
+                CustomFunction.of("S_BUFFER", null, ImmutableList.of(
+                        new ImmutableCql2FunctionArgument.Builder().name("geometry").addType("GEOMETRY").build(),
+                        new ImmutableCql2FunctionArgument.Builder().name("distance").addType("FLOAT").build()
+                ), ImmutableList.of("GEOMETRY"), 'ST_Buffer($geometry, $distance)')
+        )
+        def customVisitor = new CqlTypeAndFunctionChecker(ImmutableMap.of(
+                "geometry", "GEOMETRY"
+        ), cql, customFunctions)
+
+        when:
+        SIntersects.of(Property.of("geometry"), Function.of("S_BUFFER", ImmutableList.of(Property.of("geometry"), ScalarLiteral.of(-0.02d)))).accept(customVisitor)
+
+        then:
+        noExceptionThrown()
+    }
+
+    def 'Function not returning a geometry: no operand of a spatial predicate'() {
+        when:
+        SIntersects.of(Property.of("geometry"), Function.of("DIAMETER2D", ImmutableList.of(Property.of("geometry")))).accept(visitor)
 
         then:
         thrown CqlIncompatibleTypes

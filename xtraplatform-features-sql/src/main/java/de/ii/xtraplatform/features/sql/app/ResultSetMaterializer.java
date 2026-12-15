@@ -15,6 +15,7 @@ import de.ii.xtraplatform.cql.domain.CqlVisitorCopy;
 import de.ii.xtraplatform.cql.domain.ImmutableInResultSet;
 import de.ii.xtraplatform.cql.domain.ImmutableInResultSetByKey;
 import de.ii.xtraplatform.cql.domain.InResultSet;
+import de.ii.xtraplatform.cql.domain.InResultSetByGeometry;
 import de.ii.xtraplatform.cql.domain.InResultSetByKey;
 import de.ii.xtraplatform.cql.domain.ResultSetReference;
 import de.ii.xtraplatform.features.domain.ImmutableMultiFeatureQuery;
@@ -55,6 +56,12 @@ import org.slf4j.LoggerFactory;
  * that exceeds the configured cap is materialized once into an indexed table that consumers join
  * (when the dialect supports it); otherwise it is left unmaterialized and falls back to the inline
  * (CTE) re-evaluation.
+ *
+ * <p>A result set of feature identities that is used by an {@link InResultSetByGeometry} predicate
+ * is materialized like any other set of ids. In addition, the extent of the member geometries is
+ * computed once, and the prepared member geometries (linearized, and with a tolerance also shrunk)
+ * are materialized into an indexed table, if the dialect supports such tables; without a table the
+ * member geometries are prepared per pair.
  */
 @SuppressWarnings({"PMD.CouplingBetweenObjects", "PMD.GodClass"})
 public class ResultSetMaterializer {
@@ -180,10 +187,24 @@ public class ResultSetMaterializer {
     if (sets.isEmpty()) {
       return query;
     }
-
     // one sequence value per call gives every oversized set in this request a name that is unique
     // across concurrent requests (and, with the instance token, across provider instances)
     long sequence = SEQUENCE.incrementAndGet();
+    ResultSetGeometryMaterializer geometries =
+        new ResultSetGeometryMaterializer(
+            sqlClient,
+            filterEncoder,
+            dialect,
+            this::canCreateTable,
+            TABLE_PREFIX + instanceId + "_" + sequence + "_");
+    for (SubQuery subQuery : query.getQueries()) {
+      for (Cql2Expression filter : subQuery.getFilters()) {
+        references(filter).forEach(geometries::addUse);
+      }
+    }
+    for (ResultSetReference node : sets.values()) {
+      node.getProducerFilter().ifPresent(filter -> references(filter).forEach(geometries::addUse));
+    }
     Map<String, List<Object>> materialized = new HashMap<>();
     // composite-key sets: set name -> the distinct key tuples, in canonical part order
     Map<String, List<List<Object>>> materializedKeys = new HashMap<>();
@@ -218,14 +239,13 @@ public class ResultSetMaterializer {
           shortCircuited++;
           continue;
         }
-        ResultSetReference preparedNode = node;
+        // a spatial set is materialized as the set of feature identities it is
+        ResultSetReference preparedNode = ResultSetGeometryMaterializer.asIdSet(node);
         if (node.getProducerFilter().isPresent()) {
           Cql2Expression applied =
               applyMaterialized(
                   node.getProducerFilter().get(),
-                  materialized,
-                  materializedKeys,
-                  materializedTables);
+                  new Materialized(materialized, materializedKeys, materializedTables, geometries));
           preparedNode =
               node instanceof InResultSetByKey
                   ? new ImmutableInResultSetByKey.Builder()
@@ -234,8 +254,7 @@ public class ResultSetMaterializer {
                       .producerFilter(applied)
                       .build()
                   : new ImmutableInResultSet.Builder()
-                      .from((InResultSet) node)
-                      .args(((InResultSet) node).getArgs())
+                      .from((InResultSet) preparedNode)
                       .producerFilter(applied)
                       .build();
         }
@@ -260,7 +279,7 @@ public class ResultSetMaterializer {
               filterEncoder.encodeResultSetProducer((InResultSet) preparedNode)
                   + " LIMIT "
                   + (maxSetSize + 1);
-          valueTypes.put(name, filterEncoder.resultSetValueType((InResultSet) node));
+          valueTypes.put(name, filterEncoder.resultSetValueType((InResultSet) preparedNode));
           options = SqlQueryOptions.single();
         }
         running.put(name, sqlClient.get().run(producerQuery, options));
@@ -314,6 +333,12 @@ public class ResultSetMaterializer {
           materialized.put(name, values);
         }
       }
+
+      // the member geometries of the spatial sets of this level, now that their ids are known
+      for (String name : level) {
+        geometries.materialize(
+            name, materialized.get(name), materializedTables.get(name), createdTables);
+      }
     }
 
     if (shortCircuited > 0 && LOGGER.isDebugEnabled()) {
@@ -336,9 +361,11 @@ public class ResultSetMaterializer {
                                         filter ->
                                             applyMaterialized(
                                                 filter,
-                                                materialized,
-                                                materializedKeys,
-                                                materializedTables))
+                                                new Materialized(
+                                                    materialized,
+                                                    materializedKeys,
+                                                    materializedTables,
+                                                    geometries)))
                                     .collect(Collectors.toList()))
                             .build())
             .collect(Collectors.toList());
@@ -358,6 +385,13 @@ public class ResultSetMaterializer {
       }
     }
     return false;
+  }
+
+  /** The result-set references in a filter, in the order they occur. */
+  private static List<ResultSetReference> references(Cql2Expression expression) {
+    Collector collector = new Collector();
+    expression.accept(collector);
+    return collector.found;
   }
 
   private static void collect(Cql2Expression expression, Map<String, ResultSetReference> sets) {
@@ -417,14 +451,16 @@ public class ResultSetMaterializer {
     return deps;
   }
 
+  /** Everything materialized so far, by set name or by spatial use. */
+  private record Materialized(
+      Map<String, List<Object>> values,
+      Map<String, List<List<Object>>> keys,
+      Map<String, String> tables,
+      ResultSetGeometryMaterializer geometries) {}
+
   private static Cql2Expression applyMaterialized(
-      Cql2Expression expression,
-      Map<String, List<Object>> materialized,
-      Map<String, List<List<Object>>> materializedKeys,
-      Map<String, String> materializedTables) {
-    return (Cql2Expression)
-        expression.accept(
-            new ApplyMaterialized(materialized, materializedKeys, materializedTables));
+      Cql2Expression expression, Materialized materialized) {
+    return (Cql2Expression) expression.accept(new ApplyMaterialized(materialized));
   }
 
   /**
@@ -519,18 +555,11 @@ public class ResultSetMaterializer {
 
   /** Attaches materialized values (or a materialized table) to the result-set references. */
   private static class ApplyMaterialized extends CqlVisitorCopy {
-    private final Map<String, List<Object>> materialized;
-    private final Map<String, List<List<Object>>> materializedKeys;
-    private final Map<String, String> materializedTables;
+    private final Materialized materialized;
 
-    ApplyMaterialized(
-        Map<String, List<Object>> materialized,
-        Map<String, List<List<Object>>> materializedKeys,
-        Map<String, String> materializedTables) {
+    ApplyMaterialized(Materialized materialized) {
       super();
       this.materialized = materialized;
-      this.materializedKeys = materializedKeys;
-      this.materializedTables = materializedTables;
     }
 
     @Override
@@ -538,7 +567,7 @@ public class ResultSetMaterializer {
       CqlNode copy = super.visit(scalarOperation, children);
       if (copy instanceof InResultSetByKey) {
         InResultSetByKey node = (InResultSetByKey) copy;
-        List<List<Object>> keys = materializedKeys.get(node.getSetName());
+        List<List<Object>> keys = materialized.keys().get(node.getSetName());
         if (keys != null) {
           return new ImmutableInResultSetByKey.Builder()
               .from(node)
@@ -546,7 +575,7 @@ public class ResultSetMaterializer {
               .materializedValues(keys)
               .build();
         }
-        String table = materializedTables.get(node.getSetName());
+        String table = materialized.tables().get(node.getSetName());
         if (table != null) {
           return new ImmutableInResultSetByKey.Builder()
               .from(node)
@@ -556,18 +585,30 @@ public class ResultSetMaterializer {
         }
         return copy;
       }
+      if (copy instanceof InResultSetByGeometry) {
+        return applyToGeometry((InResultSetByGeometry) copy);
+      }
       if (copy instanceof InResultSet) {
         InResultSet node = (InResultSet) copy;
-        List<Object> values = materialized.get(node.getSetName());
+        List<Object> values = materialized.values().get(node.getSetName());
         if (values != null) {
           return new ImmutableInResultSet.Builder().from(node).materializedValues(values).build();
         }
-        String table = materializedTables.get(node.getSetName());
+        String table = materialized.tables().get(node.getSetName());
         if (table != null) {
           return new ImmutableInResultSet.Builder().from(node).materializedTable(table).build();
         }
       }
       return copy;
+    }
+
+    private CqlNode applyToGeometry(InResultSetByGeometry node) {
+      return materialized
+          .geometries()
+          .apply(
+              node,
+              materialized.values().get(node.getSetName()),
+              materialized.tables().get(node.getSetName()));
     }
   }
 }

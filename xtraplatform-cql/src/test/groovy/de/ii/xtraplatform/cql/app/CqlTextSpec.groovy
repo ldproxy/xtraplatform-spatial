@@ -1558,17 +1558,23 @@ class CqlTextSpec extends Specification {
     }
 
     def 'Function as argument of a spatial predicate'() {
+
+        given:
+        String cqlText = "S_INTERSECTS(location, s_buffer(POLYGON((-10.0 -10.0,10.0 -10.0,10.0 10.0,-10.0 -10.0)),-0.02))"
+
         when: 'reading text'
-        cql.read(cqlText, Cql.Format.TEXT)
+        Cql2Expression actual = cql.read(cqlText, Cql.Format.TEXT)
 
         then:
-        CqlParseException e = thrown()
-        e.getMessage() == message
+        actual == CqlFilterExamples.EXAMPLE_16_FUNCTION
 
-        where:
-        cqlText                                                  || message
-        "S_INTERSECTS(geometry, ENVELOPE(6.5, 49.5, 7.0, 50.0))" || "Functions are not supported as arguments of S_INTERSECTS, found: ENVELOPE."
-        "S_WITHIN(foo(geometry), BBOX(6.5, 49.5, 7.0, 50.0))"    || "Functions are not supported as arguments of S_WITHIN, found: foo."
+        and:
+
+        when: 'writing text'
+        String actual2 = cql.write(CqlFilterExamples.EXAMPLE_16_FUNCTION, Cql.Format.TEXT)
+
+        then:
+        actual2 == cqlText
     }
 
     def 'BETWEEN with temporal arguments'() {

@@ -323,13 +323,13 @@ public class MappingRulesDeriver
       return Optional.of(Scope.RC);
     }
 
-    if (ex.contains(SchemaBase.Scope.QUERYABLE)
-        && ex.contains(SchemaBase.Scope.SORTABLE)
-        && !ex.contains(SchemaBase.Scope.RETURNABLE)) {
-      return Optional.of(Scope.RW);
+    // a mapping rule only distinguishes reading, writing and filtering; excluding QUERYABLE or
+    // SORTABLE from a receivable property does not change whether it is read or written
+    if (ex.contains(SchemaBase.Scope.RETURNABLE)) {
+      return Optional.of(Scope.W);
     }
 
-    return Optional.of(Scope.W);
+    return Optional.of(Scope.RW);
   }
 
   private Stream<String> getParentPaths(List<FeatureSchema> parents, String prefix) {

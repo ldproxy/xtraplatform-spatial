@@ -11,7 +11,6 @@ import com.github.azahnen.dagger.annotations.AutoBind;
 import de.ii.xtralink.jobs.Job;
 import de.ii.xtralink.jobs.JobResult;
 import de.ii.xtralink.jobs.PartialJob;
-import de.ii.xtralink.jobs.PartialJobConfiguration;
 import de.ii.xtraplatform.base.domain.AppContext;
 import de.ii.xtraplatform.base.domain.LogContext.MARKER;
 import de.ii.xtraplatform.entities.domain.EntityRegistry;
@@ -25,6 +24,7 @@ import de.ii.xtraplatform.xtralink.domain.JobContext.JobContextNone;
 import de.ii.xtraplatform.xtralink.domain.JobProcessing;
 import de.ii.xtraplatform.xtralink.domain.JobProcessor;
 import de.ii.xtraplatform.xtralink.domain.JobProcessorBase;
+import de.ii.xtraplatform.xtralink.domain.PartialJobDefinition;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import java.io.IOException;
@@ -83,7 +83,7 @@ public class TileSeedingJobCreator implements JobProcessor<TileSeedingJob, JobCo
     TileSeedingJob seedingJobSet = getInputs(jobSet, jobs);
 
     final int[] progressTotal = {0};
-    List<PartialJobConfiguration> partialJobs = new ArrayList<>();
+    List<PartialJobDefinition> partialJobs = new ArrayList<>();
     Map<String, Integer> tileSetTotals = new LinkedHashMap<>();
     Map<String, Map<String, List<Integer>>> tileSetLevels = new LinkedHashMap<>();
     for (String tileSet : seedingJobSet.getTileSets().keySet()) {
@@ -172,7 +172,7 @@ public class TileSeedingJobCreator implements JobProcessor<TileSeedingJob, JobCo
                     });
 
                 for (TileSubMatrix subMatrix : subMatrices) {
-                  PartialJobConfiguration partial =
+                  PartialJobDefinition partial =
                       isRaster
                           ? TileSeedingPartialJob.raster(
                               jobSet.priority(),
@@ -196,8 +196,8 @@ public class TileSeedingJobCreator implements JobProcessor<TileSeedingJob, JobCo
                               Optional.of(seedingJobSet.getTileSetParameters().get(tileSet)),
                               jobSet.id());
 
-                  progressTotal[0] += partial.progress().total();
-                  tileSetTotals.merge(tileSet, partial.progress().total(), Integer::sum);
+                  progressTotal[0] += partial.getProgressTotal();
+                  tileSetTotals.merge(tileSet, partial.getProgressTotal(), Integer::sum);
                   List<Integer> progressLevels =
                       tileSetLevels
                           .get(tileSet)
@@ -208,7 +208,7 @@ public class TileSeedingJobCreator implements JobProcessor<TileSeedingJob, JobCo
                                       .mapToObj(i -> -1)
                                       .collect(Collectors.toCollection(ArrayList::new)));
                   int old = progressLevels.get(subMatrix.getLevel());
-                  int count = partial.progress().total();
+                  int count = partial.getProgressTotal();
                   progressLevels.set(subMatrix.getLevel(), old == -1 ? count : old + count);
 
                   partialJobs.add(partial);

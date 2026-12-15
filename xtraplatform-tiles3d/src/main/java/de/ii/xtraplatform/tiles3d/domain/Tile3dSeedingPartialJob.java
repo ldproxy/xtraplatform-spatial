@@ -13,8 +13,9 @@ import de.ii.xtralink.jobs.Identifiers.ProgressOperation;
 import de.ii.xtralink.jobs.PartialJobConfiguration;
 import de.ii.xtralink.jobs.ProgressUpdate;
 import de.ii.xtraplatform.tiles.domain.TileSubMatrix;
+import de.ii.xtraplatform.xtralink.domain.ImmutablePartialJobDefinition;
 import de.ii.xtraplatform.xtralink.domain.JobContext;
-import de.ii.xtraplatform.xtralink.domain.Jobs;
+import de.ii.xtraplatform.xtralink.domain.PartialJobDefinition;
 import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
@@ -72,12 +73,12 @@ public interface Tile3dSeedingPartialJob extends JobContext {
 
   // Content needs the subtree above it to exist, so the partial jobs below a subtree are only
   // pushed once that subtree was seeded.
-  static PartialJobConfiguration subtree(
+  static PartialJobDefinition subtree(
       int priority,
       Context context,
       boolean isReseed,
       TileSubMatrix subMatrix,
-      List<PartialJobConfiguration> followUps) {
+      List<PartialJobDefinition> followUps) {
     ImmutableTile3dSeedingPartialJob details =
         new ImmutableTile3dSeedingPartialJob.Builder()
             .tileProvider(context.getTileProvider())
@@ -87,19 +88,13 @@ public interface Tile3dSeedingPartialJob extends JobContext {
             .encoding(MediaType.APPLICATION_OCTET_STREAM_TYPE)
             .isReseed(isReseed)
             .addSubMatrices(subMatrix)
-            .followUps(followUps)
+            .followUps(followUps.stream().map(PartialJobDefinition::toConfiguration).toList())
             .build();
 
-    return Jobs.createPartial(
-        TYPE_SUBTREE,
-        priority,
-        context.getJobId(),
-        details,
-        (int) details.getNumberOfTiles(),
-        progressUpdates(details));
+    return partialJob(TYPE_SUBTREE, priority, context, details);
   }
 
-  static PartialJobConfiguration content(
+  static PartialJobDefinition content(
       int priority, Context context, boolean isReseed, TileSubMatrix subMatrix) {
     ImmutableTile3dSeedingPartialJob details =
         new ImmutableTile3dSeedingPartialJob.Builder()
@@ -112,13 +107,19 @@ public interface Tile3dSeedingPartialJob extends JobContext {
             .addSubMatrices(subMatrix)
             .build();
 
-    return Jobs.createPartial(
-        TYPE_GLTF,
-        priority,
-        context.getJobId(),
-        details,
-        (int) details.getNumberOfTiles(),
-        progressUpdates(details));
+    return partialJob(TYPE_GLTF, priority, context, details);
+  }
+
+  private static PartialJobDefinition partialJob(
+      String kind, int priority, Context context, Tile3dSeedingPartialJob details) {
+    return new ImmutablePartialJobDefinition.Builder()
+        .kind(kind)
+        .priority(priority)
+        .partOf(context.getJobId())
+        .context(details)
+        .progressTotal((int) details.getNumberOfTiles())
+        .progressUpdates(progressUpdates(details))
+        .build();
   }
 
   // The queue applies the whole delta to every path, so per-level counts are only correct for a

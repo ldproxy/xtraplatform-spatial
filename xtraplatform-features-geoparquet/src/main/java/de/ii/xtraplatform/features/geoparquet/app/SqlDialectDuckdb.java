@@ -12,6 +12,7 @@ import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.features.sql.domain.SchemaSql.PropertyTypeInfo;
 import de.ii.xtraplatform.features.sql.domain.SqlDialect;
+import de.ii.xtraplatform.features.sql.domain.SqlGeometryTests;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -31,6 +32,11 @@ public class SqlDialectDuckdb implements SqlDialect {
   @Override
   public String getId() {
     return SqlDbmsAdapterDuckdb.ID;
+  }
+
+  @Override
+  public Optional<SqlGeometryTests> getGeometryTests() {
+    return Optional.of(SqlGeometryTestsDuckdb.INSTANCE);
   }
 
   /**

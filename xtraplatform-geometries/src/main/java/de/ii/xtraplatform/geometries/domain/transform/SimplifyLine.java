@@ -92,7 +92,6 @@ public abstract class SimplifyLine implements CoordinatesTransformation {
     return result;
   }
 
-  @SuppressWarnings({"PMD.CognitiveComplexity", "PMD.CyclomaticComplexity"})
   public double[] simplifyLine(
       double[] coordinates, int numberOfPositions, int dimension, int minNumberOfPositions) {
 
@@ -103,43 +102,97 @@ public abstract class SimplifyLine implements CoordinatesTransformation {
     boolean[] keepPoints = new boolean[numberOfPositions];
     Arrays.fill(keepPoints, true);
 
-    if (minNumberOfPositions > 2) {
-      int split = Math.max(minNumberOfPositions - 1, numberOfPositions / minNumberOfPositions);
-
-      for (int i = 0; i < numberOfPositions; i += split) {
-        simplifySection(
-            coordinates, dimension, i, Math.min(i + split - 1, numberOfPositions - 1), keepPoints);
-      }
-      /*
-      simplifySection(points, dimension, 0, split, keepPoints);
-      simplifySection(points, dimension, split, split * 2, keepPoints);
-      simplifySection(points, dimension, split * 2, split * 3, keepPoints);
-      simplifySection(points, dimension, split * 3, split * 4, keepPoints);
-      simplifySection(points, dimension, split * 3, numberOfPoints - 1, keepPoints);
-       */
+    int last = numberOfPositions - 1;
+    if (isClosed(coordinates, dimension, last)) {
+      // a ring is anchored at its first position and the position farthest from it, otherwise
+      // all positions would be measured against a segment of length zero
+      int anchor = farthestFrom(coordinates, dimension, 0, last);
+      simplifySection(coordinates, dimension, 0, anchor, keepPoints);
+      simplifySection(coordinates, dimension, anchor, last, keepPoints);
     } else {
-      simplifySection(coordinates, dimension, 0, numberOfPositions - 1, keepPoints);
+      simplifySection(coordinates, dimension, 0, last, keepPoints);
     }
 
-    int simplifiedLength = 0;
-    for (int i = 0; i < numberOfPositions; i++) {
-      if (keepPoints[i]) {
-        simplifiedLength += dimension;
-      }
+    // keep the positions that deviate most until the minimum number of positions is reached
+    while (count(keepPoints) < minNumberOfPositions) {
+      keepMostDeviatingPosition(coordinates, dimension, keepPoints);
     }
 
-    double[] simplifiedPoints = new double[simplifiedLength];
+    double[] simplifiedPoints = new double[count(keepPoints) * dimension];
     int cursor = 0;
     for (int i = 0; i < numberOfPositions; i++) {
       if (keepPoints[i]) {
-        for (int j = i * dimension; j < i * dimension + dimension; j++) {
-          simplifiedPoints[cursor] = coordinates[j];
-          cursor++;
-        }
+        System.arraycopy(coordinates, i * dimension, simplifiedPoints, cursor, dimension);
+        cursor += dimension;
       }
     }
 
     return simplifiedPoints;
+  }
+
+  private static boolean isClosed(double[] coordinates, int dimension, int last) {
+    return last > 0
+        && coordinates[0] == coordinates[last * dimension]
+        && coordinates[1] == coordinates[last * dimension + 1];
+  }
+
+  private int farthestFrom(double[] coordinates, int dimension, int start, int end) {
+    double maxDistance = -1.0;
+    int maxIndex = start;
+    for (int i = start + 1; i < end; i++) {
+      double distance =
+          distance(
+              coordinates[start * dimension],
+              coordinates[start * dimension + 1],
+              coordinates[i * dimension],
+              coordinates[i * dimension + 1]);
+      if (distance > maxDistance) {
+        maxDistance = distance;
+        maxIndex = i;
+      }
+    }
+    return maxIndex;
+  }
+
+  private static int count(boolean... keepPoints) {
+    int count = 0;
+    for (boolean keep : keepPoints) {
+      if (keep) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private void keepMostDeviatingPosition(
+      double[] coordinates, int dimension, boolean... keepPoints) {
+    double maxDistance = -1.0;
+    int maxIndex = -1;
+    int previous = 0;
+    for (int i = 1; i < keepPoints.length; i++) {
+      if (!keepPoints[i]) {
+        continue;
+      }
+      for (int j = previous + 1; j < i; j++) {
+        double distance =
+            distance(
+                coordinates[previous * dimension],
+                coordinates[previous * dimension + 1],
+                coordinates[i * dimension],
+                coordinates[i * dimension + 1],
+                coordinates[j * dimension],
+                coordinates[j * dimension + 1]);
+        if (distance > maxDistance) {
+          maxDistance = distance;
+          maxIndex = j;
+        }
+      }
+      previous = i;
+    }
+    if (maxIndex < 0) {
+      throw new IllegalStateException("No position left to keep.");
+    }
+    keepPoints[maxIndex] = true;
   }
 
   private void simplifySection(

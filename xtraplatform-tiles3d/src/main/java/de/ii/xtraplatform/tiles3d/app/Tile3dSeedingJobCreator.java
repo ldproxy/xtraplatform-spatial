@@ -11,7 +11,6 @@ import com.github.azahnen.dagger.annotations.AutoBind;
 import de.ii.xtralink.jobs.Job;
 import de.ii.xtralink.jobs.JobResult;
 import de.ii.xtralink.jobs.PartialJob;
-import de.ii.xtralink.jobs.PartialJobConfiguration;
 import de.ii.xtraplatform.base.domain.AppContext;
 import de.ii.xtraplatform.base.domain.LogContext.MARKER;
 import de.ii.xtraplatform.entities.domain.EntityRegistry;
@@ -27,6 +26,7 @@ import de.ii.xtraplatform.xtralink.domain.JobContext.JobContextNone;
 import de.ii.xtraplatform.xtralink.domain.JobProcessing;
 import de.ii.xtraplatform.xtralink.domain.JobProcessor;
 import de.ii.xtraplatform.xtralink.domain.JobProcessorBase;
+import de.ii.xtraplatform.xtralink.domain.PartialJobDefinition;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import java.io.IOException;
@@ -104,7 +104,7 @@ public class Tile3dSeedingJobCreator implements JobProcessor<Tile3dSeedingJob, J
         Map<String, Integer> tileSetTotals = new LinkedHashMap<>();
         Map<String, Map<String, List<Integer>>> tileSetLevels = new LinkedHashMap<>();
         Map<Integer, TileMatrixPartitions> tileMatrixPartitionsByJobSize = new HashMap<>();
-        List<PartialJobConfiguration> rootJobs = new ArrayList<>();
+        List<PartialJobDefinition> rootJobs = new ArrayList<>();
 
         tileProvider.seeding().get().setupSeeding(seedingJob);
 
@@ -143,7 +143,7 @@ public class Tile3dSeedingJobCreator implements JobProcessor<Tile3dSeedingJob, J
                   rootJobs.add(
                       tileTree.accept(
                           (tt, childSubtreeJobs) -> {
-                            List<PartialJobConfiguration> followUps =
+                            List<PartialJobDefinition> followUps =
                                 new ArrayList<>(childSubtreeJobs);
 
                             for (TileSubMatrix content : tt.getContent()) {

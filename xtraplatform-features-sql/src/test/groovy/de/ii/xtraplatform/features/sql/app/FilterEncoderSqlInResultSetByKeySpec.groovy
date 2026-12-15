@@ -66,6 +66,7 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
                 .putProperties2("gmd_rbz", prop("gdz__rbz"))
                 .putProperties2("gmd_krs", prop("gdz__krs"))
                 .putProperties2("gmd_gmd", prop("gdz__gem"))
+                .putProperties2("flr", prop("flr"))
                 .putProperties2("mat", new ImmutableFeatureSchema.Builder()
                         .sourcePath("[id=rid]o11001__mat/stm").type(Type.VALUE_ARRAY).valueType(Type.STRING))
                 .build()
@@ -77,6 +78,7 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
                 .putProperties2("gkz_rbz", prop("gkz__rbz"))
                 .putProperties2("gkz_krs", prop("gkz__krs"))
                 .putProperties2("gkz_gem", prop("gkz__gem"))
+                .putProperties2("fln", new ImmutableFeatureSchema.Builder().sourcePath("fln").type(Type.INTEGER))
                 .putProperties2("mat", new ImmutableFeatureSchema.Builder()
                         .sourcePath("[id=rid]o73005__mat/stm").type(Type.VALUE_ARRAY).valueType(Type.STRING))
                 .build()
@@ -122,7 +124,7 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
                 " AND _rsk.rs_value_3 = A.gkz__rbz)"
     }
 
-    def 'a materialized set is inlined as key tuples'() {
+    def 'a small materialized set is inlined as a list of key tuples, which an index on the key columns serves'() {
 
         when:
         def sql = filterEncoder.encode(
@@ -130,10 +132,52 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
                 mappings["gemeinde"])
 
         then:
-        sql == "EXISTS (SELECT 1 FROM (VALUES ('06', '4', '36', '006'), ('06', '4', '14', '000'))" +
-                " _rsk (rs_value_0, rs_value_1, rs_value_2, rs_value_3)" +
+        sql == "((A.gkz__gem, A.gkz__krs, A.gkz__lan, A.gkz__rbz) IN (('06', '4', '36', '006'), ('06', '4', '14', '000'))" +
+                " AND A.gkz__gem IS NOT NULL AND A.gkz__krs IS NOT NULL AND A.gkz__lan IS NOT NULL AND A.gkz__rbz IS NOT NULL)"
+    }
+
+    def 'the negation of a list of key tuples is exact, a null key part does not drop the feature'() {
+
+        given: 'the conditions on the key columns make the predicate false, not unknown, for a null key part'
+
+        when:
+        def sql = filterEncoder.encode(Not.of(gemeinde({ b -> b.materializedValues([["06", "4", "36", "006"]]) })),
+                mappings["gemeinde"])
+
+        then:
+        sql == "NOT (((A.gkz__gem, A.gkz__krs, A.gkz__lan, A.gkz__rbz) IN (('06', '4', '36', '006'))" +
+                " AND A.gkz__gem IS NOT NULL AND A.gkz__krs IS NOT NULL AND A.gkz__lan IS NOT NULL AND A.gkz__rbz IS NOT NULL))"
+    }
+
+    def 'a member with a null key part is left out, since it can never match'() {
+
+        when:
+        def some = filterEncoder.encode(
+                gemeinde({ b -> b.materializedValues([["06", null, "36", "006"], ["06", "4", "14", "000"]]) }),
+                mappings["gemeinde"])
+        def none = filterEncoder.encode(
+                gemeinde({ b -> b.materializedValues([["06", null, "36", "006"]]) }),
+                mappings["gemeinde"])
+
+        then:
+        some == "((A.gkz__gem, A.gkz__krs, A.gkz__lan, A.gkz__rbz) IN (('06', '4', '14', '000'))" +
+                " AND A.gkz__gem IS NOT NULL AND A.gkz__krs IS NOT NULL AND A.gkz__lan IS NOT NULL AND A.gkz__rbz IS NOT NULL)"
+        none == "1 = 0"
+    }
+
+    def 'a large materialized set is inlined as VALUES in an EXISTS'() {
+
+        given: 'more key tuples than a list is fast for'
+        def members = (1..1001).collect { ["06", "4", "36", String.format("%03d", it)] }
+
+        when:
+        def sql = filterEncoder.encode(gemeinde({ b -> b.materializedValues(members) }), mappings["gemeinde"])
+
+        then:
+        sql.startsWith("EXISTS (SELECT 1 FROM (VALUES ('06', '4', '36', '001'), ('06', '4', '36', '002')")
+        sql.endsWith(" _rsk (rs_value_0, rs_value_1, rs_value_2, rs_value_3)" +
                 " WHERE _rsk.rs_value_0 = A.gkz__gem AND _rsk.rs_value_1 = A.gkz__krs" +
-                " AND _rsk.rs_value_2 = A.gkz__lan AND _rsk.rs_value_3 = A.gkz__rbz)"
+                " AND _rsk.rs_value_2 = A.gkz__lan AND _rsk.rs_value_3 = A.gkz__rbz)")
     }
 
     def 'an empty set can never match'() {
@@ -186,6 +230,25 @@ class FilterEncoderSqlInResultSetByKeySpec extends Specification {
 
         then:
         types == [Type.STRING, Type.STRING, Type.STRING, Type.STRING]
+    }
+
+    def 'a key part that the producer holds as a string and the consumer as an integer is compared as an integer'() {
+
+        given: 'the Flur number as "001" in the producer and as 1 in the consumer'
+        def key = [land: Property.of("gkz_lan"), flur: Property.of("fln")]
+        def producerKey = [land: "gmd_lan", flur: "flr"]
+
+        when:
+        def inline = filterEncoder.encode(resolved(key, producerKey, { b -> b.materializedValues([["001", "06"]]) }),
+                mappings["gemeinde"])
+        def table = filterEncoder.encode(resolved(key, producerKey, { b -> b.materializedTable("_rs_mat_x") }),
+                mappings["gemeinde"])
+
+        then: 'only the result-set value is converted, the column of the consumer stays as it is'
+        inline == "((A.fln, A.gkz__lan) IN ((CAST('001' AS BIGINT), '06'))" +
+                " AND A.fln IS NOT NULL AND A.gkz__lan IS NOT NULL)"
+        table == "EXISTS (SELECT 1 FROM _rs_mat_x _rsk" +
+                " WHERE CAST(_rsk.rs_value_0 AS BIGINT) = A.fln AND _rsk.rs_value_1 = A.gkz__lan)"
     }
 
     def 'a consumer key part that needs a join is rejected'() {

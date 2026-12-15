@@ -291,17 +291,10 @@ public class CqlTextVisitor extends CqlParserBaseVisitor<CqlNode> {
     return BinarySpatialOperation.of(spatialFunction, spatial1, spatial2);
   }
 
-  // the grammar accepts a function as a geometry expression, but functions are not supported as
-  // arguments of spatial predicates
+  // a function is a spatial operand; whether it returns a geometry is checked with the types
   private static Spatial toSpatial(CqlNode node, SpatialFunction spatialFunction) {
     if (node instanceof Spatial spatial) {
       return spatial;
-    }
-    if (node instanceof Function function) {
-      throw new CqlParseException(
-          String.format(
-              "Functions are not supported as arguments of %s, found: %s.",
-              spatialFunction.name(), function.getName()));
     }
     throw new CqlParseException(
         String.format("Unsupported argument of %s: %s", spatialFunction.name(), node));

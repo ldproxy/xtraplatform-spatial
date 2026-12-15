@@ -7,6 +7,7 @@
  */
 package de.ii.xtraplatform.features.domain
 
+import de.ii.xtraplatform.features.domain.SchemaBase.Scope
 import de.ii.xtraplatform.features.domain.SchemaBase.Type
 import spock.lang.Shared
 import spock.lang.Specification
@@ -107,6 +108,43 @@ class MappingRulesDeriverSpec extends Specification {
 
         and: 'Type.VALUE never appears in emitted rules'
         rules.every { it.type != Type.VALUE }
+    }
+
+    def 'excluded scopes #excluded: readable #readable, writable #writable, filter only #filterOnly'() {
+        // regression: excluding only QUERYABLE (or only SORTABLE) made a property write-only, so it
+        // was no longer read and vanished from every response
+
+        given:
+        def schema = new ImmutableFeatureSchema.Builder()
+                .name('flurstueck')
+                .sourcePath('/flurstueck')
+                .type(Type.OBJECT)
+                .putProperties2('position', new ImmutableFeatureSchema.Builder()
+                        .sourcePath('position')
+                        .type(Type.GEOMETRY)
+                        .excludedScopes(excluded))
+
+        when:
+        MappingRule rule = schema.build().accept(deriver).find { it.target == 'position' }
+
+        then:
+        rule.isReadable() == readable
+        rule.isWritable() == writable
+        rule.isFilterOnly() == filterOnly
+
+        where:
+        excluded                                     || readable | writable | filterOnly
+        []                                           || true     | true     | false
+        [Scope.QUERYABLE]                            || true     | true     | false
+        [Scope.SORTABLE]                             || true     | true     | false
+        [Scope.QUERYABLE, Scope.SORTABLE]            || true     | true     | false
+        [Scope.RETURNABLE]                           || false    | true     | false
+        [Scope.RETURNABLE, Scope.QUERYABLE]          || false    | true     | false
+        [Scope.RECEIVABLE]                           || true     | false    | false
+        [Scope.RECEIVABLE, Scope.QUERYABLE]          || true     | false    | false
+        [Scope.RECEIVABLE, Scope.QUERYABLE, Scope.SORTABLE] || true | false | false
+        [Scope.RETURNABLE, Scope.RECEIVABLE]         || false    | false    | true
+        [Scope.RETURNABLE, Scope.RECEIVABLE, Scope.SORTABLE] || false | false | true
     }
 
 

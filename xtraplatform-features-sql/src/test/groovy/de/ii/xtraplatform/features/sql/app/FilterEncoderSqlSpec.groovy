@@ -20,6 +20,7 @@ import de.ii.xtraplatform.blobs.domain.ResourceStore
 import de.ii.xtraplatform.cql.app.CqlFilterExamples
 import de.ii.xtraplatform.cql.app.CqlImpl
 import de.ii.xtraplatform.cql.domain.ScalarLiteral
+import de.ii.xtraplatform.cql.domain.In
 import de.ii.xtraplatform.cql.domain.IsNull
 import de.ii.xtraplatform.cql.domain.Not
 import de.ii.xtraplatform.cql.domain.AContainedBy
@@ -300,6 +301,35 @@ class FilterEncoderSqlSpec extends Specification {
         String expected = "ST_Within(A.location, ST_GeomFromText('POLYGON((-118.0 33.8,-117.9 33.8,-117.9 34.0,-118.0 34.0,-118.0 33.8))',4326))"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
+
+        then:
+
+        actual == expected
+
+    }
+
+    def 'spatial operation, function returning a geometry, no join'() {
+
+        given:
+        def instanceContainer = QuerySchemaFixtures.SIMPLE_GEOMETRY
+        def bufferFunction = CustomFunction.of("s_buffer", null, [
+                new ImmutableCql2FunctionArgument.Builder().name("geometry").addType("GEOMETRY").build(),
+                new ImmutableCql2FunctionArgument.Builder().name("distance").addType("FLOAT").build()
+        ], ["GEOMETRY"], 'ST_Buffer($geometry, $distance)')
+        def filterEncoderBuffer = new FilterEncoderSql(
+                OgcCrs.CRS84,
+                new SqlDialectPgis(),
+                null,
+                null,
+                new CqlImpl(),
+                [bufferFunction],
+                null)
+        def filter = CqlFilterExamples.EXAMPLE_16_FUNCTION
+
+        when:
+        String expected = "ST_Intersects(A.location, ST_Buffer(ST_GeomFromText('POLYGON((-10.0 -10.0,10.0 -10.0,10.0 10.0,-10.0 -10.0))',4326), -0.02))"
+
+        String actual = filterEncoderBuffer.encode(filter, instanceContainer)
 
         then:
 
@@ -649,6 +679,20 @@ class FilterEncoderSqlSpec extends Specification {
 
     }
 
+    def 'a value is never in an empty list'() {
+
+        given:
+        def instanceContainer = QuerySchemaFixtures.SIMPLE_INTERVAL
+
+        when:
+        String empty = filterEncoder.encode(In.of("owner", List.of()), instanceContainer)
+        String notEmpty = filterEncoder.encode(Not.of(In.of("owner", List.of())), instanceContainer)
+
+        then:
+        empty == "1 = 0"
+        notEmpty == "NOT (1 = 0)"
+    }
+
     def 'like test'() {
 
         given:
@@ -656,7 +700,7 @@ class FilterEncoderSqlSpec extends Specification {
         def filter = CqlFilterExamples.EXAMPLE_3
 
         when:
-        String expected = "A.owner::varchar LIKE '% Jones %'"
+        String expected = "A.owner::varchar LIKE '% Jones %' ESCAPE '\\'"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
 
@@ -673,7 +717,7 @@ class FilterEncoderSqlSpec extends Specification {
         def filter = Not.of(CqlFilterExamples.EXAMPLE_3)
 
         when:
-        String expected = "A.owner::varchar NOT LIKE '% Jones %'"
+        String expected = "A.owner::varchar NOT LIKE '% Jones %' ESCAPE '\\'"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
 
@@ -1173,7 +1217,7 @@ class FilterEncoderSqlSpec extends Specification {
 
         when:
         // ALIKE returns BOOLEAN — used directly as filter predicate
-        String expected = "A.name::varchar LIKE 'kupp%'"
+        String expected = "A.name::varchar LIKE 'kupp%' ESCAPE '\\'"
 
         String actual = filterEncoder.encode(filter, instanceContainer)
 

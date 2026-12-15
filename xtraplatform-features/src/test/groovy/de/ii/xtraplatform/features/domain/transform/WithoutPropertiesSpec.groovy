@@ -74,6 +74,50 @@ class WithoutPropertiesSpec extends Specification {
         names(result) == ["id", "area"]
     }
 
+    def 'an object name selects the whole object'() {
+        given:
+        FeatureSchema schema = object("test",
+                property("id", SchemaBase.Role.ID),
+                property("area"),
+                object("nested", property("name"), property("value")))
+
+        when:
+        FeatureSchema result = schema.accept(new WithoutProperties(["nested"], false))
+
+        then:
+        names(result) == ["id", "nested"]
+        names(result.getProperties().find { it.getName() == "nested" }) == ["name", "value"]
+    }
+
+    def 'a path selects only that member of an object'() {
+        given:
+        FeatureSchema schema = object("test",
+                property("id", SchemaBase.Role.ID),
+                property("area"),
+                object("nested", property("name"), property("value")))
+
+        when:
+        FeatureSchema result = schema.accept(new WithoutProperties(["nested.value"], false))
+
+        then:
+        names(result) == ["id", "nested"]
+        names(result.getProperties().find { it.getName() == "nested" }) == ["value"]
+    }
+
+    def 'a name that is the start of another name does not select it'() {
+        given:
+        FeatureSchema schema = object("test",
+                property("id", SchemaBase.Role.ID),
+                object("name", property("value")),
+                object("names", property("value")))
+
+        when:
+        FeatureSchema result = schema.accept(new WithoutProperties(["name"], false))
+
+        then:
+        names(result) == ["id", "name"]
+    }
+
     def 'without a selection all properties are kept'() {
         given:
         FeatureSchema schema = object("test", property("id", SchemaBase.Role.ID), property("name"))

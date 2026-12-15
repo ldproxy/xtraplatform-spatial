@@ -222,6 +222,23 @@ public final class CqlFilterExamples {
                           new double[] {-10.0, -10.0, 10.0, -10.0, 10.0, 10.0, -10.0, -10.0})),
                   Optional.of(OgcCrs.CRS84))));
 
+  public static final Cql2Expression EXAMPLE_16_FUNCTION =
+      SIntersects.of(
+          Property.of("location"),
+          Function.of(
+              "s_buffer",
+              List.of(
+                  SpatialLiteral.of(
+                      Polygon.of(
+                          List.of(
+                              PositionList.of(
+                                  Axes.XY,
+                                  new double[] {
+                                    -10.0, -10.0, 10.0, -10.0, 10.0, 10.0, -10.0, -10.0
+                                  })),
+                          Optional.of(OgcCrs.CRS84))),
+                  ScalarLiteral.of(-0.02))));
+
   public static final Cql2Expression EXAMPLE_16_MultiPolygon =
       SIntersects.of(
           Property.of("location"),

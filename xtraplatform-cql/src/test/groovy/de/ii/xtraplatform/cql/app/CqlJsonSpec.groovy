@@ -1415,6 +1415,42 @@ class CqlJsonSpec extends Specification {
         thrown(Exception)
     }
 
+    def 'Function as argument of a spatial predicate'() {
+        given:
+        String cqlJson = """
+            {
+              "op": "s_intersects",
+              "args": [
+                { "property": "location" },
+                {
+                  "op": "s_buffer",
+                  "args": [
+                    {
+                      "type": "Polygon",
+                      "coordinates": [ [ [ -10.0, -10.0 ], [ 10.0, -10.0 ], [ 10.0, 10.0 ], [ -10.0, -10.0 ] ] ]
+                    },
+                    -0.02
+                  ]
+                }
+              ]
+            }
+        """
+
+        when: 'reading json'
+        Cql2Expression actual = cql.read(cqlJson, Cql.Format.JSON)
+
+        then:
+        actual == CqlFilterExamples.EXAMPLE_16_FUNCTION
+
+        and:
+
+        when: 'writing json'
+        String actual2 = cql.write(CqlFilterExamples.EXAMPLE_16_FUNCTION, Cql.Format.JSON)
+
+        then:
+        JSONAssert.assertEquals(cqlJson, actual2, true)
+    }
+
     def 'UPPER'() {
         given:
         String cqlJson = """

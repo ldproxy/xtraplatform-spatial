@@ -182,6 +182,19 @@ public interface SqlDialect {
     throw new UnsupportedOperationException();
   }
 
+  /**
+   * The geometry tests of a spatial selection against a result set ({@code inResultSetByGeometry}),
+   * or an empty optional if the dialect does not implement them.
+   */
+  default Optional<SqlGeometryTests> getGeometryTests() {
+    return Optional.empty();
+  }
+
+  /** DDL to add a spatial index on a geometry column of a materialized result-set table. */
+  default String createResultSetTableSpatialIndex(String name, String geometryColumn) {
+    throw new UnsupportedOperationException();
+  }
+
   String castToBigInt(int value);
 
   Optional<BoundingBox> parseExtent(String extent, EpsgCrs crs);
@@ -195,6 +208,15 @@ public interface SqlDialect {
   Optional<Interval> parseTemporalExtent(String start, String end, ZoneId timeZone);
 
   String escapeString(String value);
+
+  /**
+   * The clause that declares the escape character of a LIKE predicate. A wildcard that is preceded
+   * by the escape character is matched literally. Without the clause the escape character differs
+   * between backends, PostgreSQL uses the backslash, SQLite has no escape character at all.
+   */
+  default String getLikeEscapeClause() {
+    return " ESCAPE '\\'";
+  }
 
   default Tuple<String, Optional<String>> getSpatialOperator(
       SpatialFunction spatialFunction, boolean is3d) {

@@ -41,12 +41,14 @@ import de.ii.xtraplatform.cql.domain.Function;
 import de.ii.xtraplatform.cql.domain.GeometryNode;
 import de.ii.xtraplatform.cql.domain.In;
 import de.ii.xtraplatform.cql.domain.InResultSet;
+import de.ii.xtraplatform.cql.domain.InResultSetByGeometry;
 import de.ii.xtraplatform.cql.domain.InResultSetByKey;
 import de.ii.xtraplatform.cql.domain.IsNull;
 import de.ii.xtraplatform.cql.domain.Like;
 import de.ii.xtraplatform.cql.domain.Not;
 import de.ii.xtraplatform.cql.domain.Operand;
 import de.ii.xtraplatform.cql.domain.Property;
+import de.ii.xtraplatform.cql.domain.ResultSetReference;
 import de.ii.xtraplatform.cql.domain.Scalar;
 import de.ii.xtraplatform.cql.domain.ScalarLiteral;
 import de.ii.xtraplatform.cql.domain.SpatialFunction;
@@ -54,16 +56,19 @@ import de.ii.xtraplatform.cql.domain.SpatialOperation;
 import de.ii.xtraplatform.cql.domain.Temporal;
 import de.ii.xtraplatform.cql.domain.TemporalLiteral;
 import de.ii.xtraplatform.cql.domain.TemporalOperation;
+import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.crs.domain.CrsInfo;
 import de.ii.xtraplatform.crs.domain.CrsTransformer;
 import de.ii.xtraplatform.crs.domain.CrsTransformerFactory;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.features.domain.FeatureSchema;
+import de.ii.xtraplatform.features.domain.SchemaBase;
 import de.ii.xtraplatform.features.domain.SchemaConstraints;
 import de.ii.xtraplatform.features.domain.Tuple;
 import de.ii.xtraplatform.features.sql.domain.SchemaSql;
 import de.ii.xtraplatform.features.sql.domain.SchemaSql.PropertyTypeInfo;
 import de.ii.xtraplatform.features.sql.domain.SqlDialect;
+import de.ii.xtraplatform.features.sql.domain.SqlGeometryTests;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn.Operation;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping;
@@ -142,6 +147,7 @@ public class FilterEncoderSql {
   private static final String FORMAT_OPERATOR_VALUE = " %s %s";
   private static final String DUMMY_PLACEHOLDER = "DUMMY";
   private static final String FORMAT_VALUE_OPERATOR_VALUE = "%s %s %s";
+  private static final String FORMAT_LIKE_OPERATION = "%s %s %s%s";
   private static final String SQL_SELECT_START = "(SELECT";
   private static final String FORMAT_INTERVAL = "(%s,%s)";
   private static final String ERROR_ARRAY_BOTH_PROPERTIES =
@@ -151,7 +157,27 @@ public class FilterEncoderSql {
   private static final String SQL_FALSE = "1=0";
   private static final String FORMAT_IN = " IN %1$s";
   // Alias of the result set in the semi-join of a composite-key predicate.
-  private static final String RESULT_SET_ALIAS = "_rsk";
+  private static final String RESULT_SET_ALIAS = ResultSetKeyPredicate.ALIAS;
+  // Alias of the member geometries in the semi-join of a spatial result-set predicate.
+  private static final String RESULT_SET_GEOMETRY_ALIAS = ResultSetGeometryPredicate.ALIAS;
+
+  /**
+   * Column of the member geometries of a spatial result set, linearized in a materialized table.
+   */
+  public static final String RESULT_SET_GEOMETRY_COLUMN =
+      ResultSetGeometryPredicate.GEOMETRY_COLUMN;
+
+  /** Column of the shrunk member geometries in a materialized table of a spatial result set. */
+  public static final String RESULT_SET_SHRUNK_COLUMN = ResultSetGeometryPredicate.SHRUNK_COLUMN;
+
+  private static final String SQL_NEVER = "1 = 0";
+  // the SQL types a key value is converted to when the key parts of producer and consumer differ
+  private static final Map<SchemaBase.Type, String> KEY_CAST_TYPES =
+      Map.of(
+          SchemaBase.Type.INTEGER, "BIGINT",
+          SchemaBase.Type.FLOAT, "DOUBLE PRECISION",
+          SchemaBase.Type.STRING, "VARCHAR");
+  private static final String SQL_AND = " AND ";
   private static final Pattern SEMI_JOIN =
       Pattern.compile("^A\\.(\\w+) IN \\((SELECT .*)\\)$", Pattern.DOTALL);
 
@@ -537,6 +563,10 @@ public class FilterEncoderSql {
       return name;
     }
 
+    boolean isEmpty() {
+      return ctes.isEmpty();
+    }
+
     String renderWith(SqlDialect dialect) {
       return "WITH "
           + ctes.entrySet().stream()
@@ -650,15 +680,14 @@ public class FilterEncoderSql {
   /**
    * Type of the value column of a result set, used to coerce and render its materialized values.
    */
-  public de.ii.xtraplatform.features.domain.SchemaBase.Type resultSetValueType(
-      InResultSet inResultSet) {
+  public SchemaBase.Type resultSetValueType(InResultSet inResultSet) {
     String producerType = inResultSet.getProducerType().orElseThrow();
     SqlQueryMapping producerMapping = mappingResolver.apply(producerType).orElseThrow();
     return (inResultSet.getProducerValues().isPresent()
             ? producerMapping.getColumnForValue(inResultSet.getProducerValues().get())
             : producerMapping.getColumnForId())
         .map(column -> column.second().getType())
-        .orElse(de.ii.xtraplatform.features.domain.SchemaBase.Type.STRING);
+        .orElse(SchemaBase.Type.STRING);
   }
 
   /** Column names a composite-key result set projects, one per key part in canonical part order. */
@@ -773,8 +802,7 @@ public class FilterEncoderSql {
   }
 
   /** Types of the key-part columns of a composite-key result set, in canonical part order. */
-  public List<de.ii.xtraplatform.features.domain.SchemaBase.Type> resultSetValueTypesByKey(
-      InResultSetByKey inResultSet) {
+  public List<SchemaBase.Type> resultSetValueTypesByKey(InResultSetByKey inResultSet) {
     String producerType = inResultSet.getProducerType().orElseThrow();
     SqlQueryMapping producerMapping = mappingResolver.apply(producerType).orElseThrow();
 
@@ -785,8 +813,137 @@ public class FilterEncoderSql {
                 producerMapping
                     .getColumnForValue(property)
                     .map(column -> column.second().getType())
-                    .orElse(de.ii.xtraplatform.features.domain.SchemaBase.Type.STRING))
+                    .orElse(SchemaBase.Type.STRING))
         .collect(Collectors.toList());
+  }
+
+  /**
+   * The condition that selects the rows of the producer table that are members of a spatial result
+   * set: the ids of the members, from the materialized table or the materialized list, and the
+   * filter of the main table, because an id may occur in several rows (for example in several
+   * versions) of which only those that pass the filter are features. Without materialized ids, the
+   * filter of the producing query is used instead of the ids.
+   */
+  private String resultSetGeometryCondition(
+      InResultSetByGeometry inResultSet, ResultSetGeometrySource source, CteCollector collector) {
+    Optional<String> ids =
+        inResultSet
+            .getMaterializedTable()
+            .map(table -> String.format("IN (SELECT %s FROM %s)", CTE_VALUE_COL, table))
+            .or(
+                () ->
+                    inResultSet
+                        .getMaterializedValues()
+                        .map(
+                            values ->
+                                values.stream()
+                                    .map(FilterEncoderSql::renderInlineLiteral)
+                                    .collect(Collectors.joining(", ", "IN (", ")"))))
+            .map(in -> source.idColumn() + " " + in);
+
+    Optional<Cql2Expression> tableFilter =
+        source.mapping().getMainTable().getFilter().map(filter -> (Cql2Expression) filter);
+    Optional<Cql2Expression> producerFilter =
+        ids.isPresent() ? Optional.empty() : inResultSet.getProducerFilter();
+    Optional<String> filter =
+        (tableFilter.isPresent() && producerFilter.isPresent()
+                ? Optional.of((Cql2Expression) And.of(tableFilter.get(), producerFilter.get()))
+                : tableFilter.or(() -> producerFilter))
+            .map(
+                expression ->
+                    prepareExpression(expression)
+                        .accept(new CqlToSql2(source.mapping(), collector)));
+
+    return Stream.concat(ids.stream(), filter.stream())
+        .collect(
+            Collectors.collectingAndThen(
+                Collectors.joining(SQL_AND), where -> where.isEmpty() ? "" : SQL_WHERE + where));
+  }
+
+  /**
+   * Producer SELECT of the extent of the member geometries of a spatial result set whose ids have
+   * been materialized. The single row has the extent in the encoding of the dialect, see {@link
+   * #parseResultSetExtent(String)}.
+   */
+  public String encodeResultSetExtent(InResultSetByGeometry inResultSet) {
+    ResultSetGeometrySource source = ResultSetGeometrySource.of(inResultSet, mappingResolver);
+
+    return String.format(
+        "SELECT %s FROM %s%s",
+        sqlDialect.applyToExtent(source.geometryColumn(), false),
+        source.from(),
+        resultSetGeometryCondition(inResultSet, source, null));
+  }
+
+  /**
+   * Parses the rows returned by {@link #encodeResultSetExtent(InResultSetByGeometry)} into the
+   * minimum and maximum coordinates (minx, miny, maxx, maxy) of their union; an empty list if no
+   * member has a geometry.
+   */
+  public List<Double> parseResultSetExtent(List<String> extents) {
+    // where the extent of the dialect is not an aggregate, there is one row per member
+    List<BoundingBox> boxes =
+        extents.stream()
+            .map(extent -> sqlDialect.parseExtent(extent, nativeCrs))
+            .flatMap(Optional::stream)
+            .toList();
+    if (boxes.isEmpty()) {
+      return List.of();
+    }
+    return List.of(
+        boxes.stream().mapToDouble(BoundingBox::getXmin).min().getAsDouble(),
+        boxes.stream().mapToDouble(BoundingBox::getYmin).min().getAsDouble(),
+        boxes.stream().mapToDouble(BoundingBox::getXmax).max().getAsDouble(),
+        boxes.stream().mapToDouble(BoundingBox::getYmax).max().getAsDouble());
+  }
+
+  /**
+   * Producer SELECT of the prepared member geometries of a spatial result set whose ids have been
+   * materialized, for materialization into a table: the linearized geometry ({@link
+   * #RESULT_SET_GEOMETRY_COLUMN}, to be indexed) and, with a tolerance, the linearized geometry
+   * shrunk by the tolerance ({@link #RESULT_SET_SHRUNK_COLUMN}), so that neither is computed per
+   * pair.
+   */
+  public String encodeResultSetGeometryTableProducer(InResultSetByGeometry inResultSet) {
+    SqlGeometryTests tests = geometryTests();
+    ResultSetGeometrySource source = ResultSetGeometrySource.of(inResultSet, mappingResolver);
+    String members =
+        String.format(
+            "SELECT %s AS %s FROM %s%s",
+            tests.linearized(source.geometryColumn()),
+            RESULT_SET_GEOMETRY_COLUMN,
+            source.from(),
+            resultSetGeometryCondition(inResultSet, source, null));
+
+    if (inResultSet.getTolerance() <= 0) {
+      return members;
+    }
+
+    String linearized = RESULT_SET_GEOMETRY_ALIAS + "." + RESULT_SET_GEOMETRY_COLUMN;
+
+    return String.format(
+        "SELECT %s, %s AS %s FROM (%s) %s",
+        linearized,
+        tests.shrunk(linearized, inResultSet.getTolerance()),
+        RESULT_SET_SHRUNK_COLUMN,
+        members,
+        RESULT_SET_GEOMETRY_ALIAS);
+  }
+
+  /** Whether the dialect of this encoder implements spatial result-set predicates. */
+  public boolean supportsResultSetGeometryTests() {
+    return sqlDialect.getGeometryTests().isPresent();
+  }
+
+  private SqlGeometryTests geometryTests() {
+    return sqlDialect
+        .getGeometryTests()
+        .orElseThrow(
+            () ->
+                new IllegalArgumentException(
+                    String.format(
+                        "Filter is invalid. %s is not supported by this feature provider.",
+                        InResultSetByGeometry.TYPE)));
   }
 
   public String encode(Cql2Expression cqlFilter, SchemaSql schema) {
@@ -1094,6 +1251,13 @@ public class FilterEncoderSql {
       return String.format(mainExpression, "", " IS NOT NULL");
     }
     return "1=0";
+  }
+
+  private static boolean hasNoValues(In in) {
+    return in.getArgs().size() == 2
+        && in.getArgs().get(1) instanceof ArrayLiteral
+        && ((ArrayLiteral) in.getArgs().get(1)).getValue() instanceof List<?> values
+        && values.isEmpty();
   }
 
   @SuppressWarnings({"PMD.GodClass", "PMD.CyclomaticComplexity", "PMD.TooManyMethods"})
@@ -1561,11 +1725,11 @@ public class FilterEncoderSql {
 
     @Override
     public String visit(BinaryScalarOperation scalarOperation, List<String> children) {
-      if (scalarOperation instanceof InResultSet) {
+      if (scalarOperation instanceof ResultSetReference) {
         throw new IllegalArgumentException(
             String.format(
                 "Filter is invalid. %s can only be used within a query expression.",
-                InResultSet.TYPE));
+                scalarOperation.getOp()));
       }
 
       String operator = SCALAR_OPERATORS.get(scalarOperation.getClass());
@@ -1590,12 +1754,21 @@ public class FilterEncoderSql {
       String functionEnd = string.substring(string.indexOf(DUMMY_PLACEHOLDER) + 5);
 
       String operation =
-          String.format(FORMAT_VALUE_OPERATOR_VALUE, functionEnd, operator, secondExpression);
+          String.format(
+              FORMAT_LIKE_OPERATION,
+              functionEnd,
+              operator,
+              secondExpression,
+              sqlDialect.getLikeEscapeClause());
       return String.format(expressions.get(0), functionStart, operation);
     }
 
     @Override
     public String visit(In in, List<String> children) {
+      if (hasNoValues(in)) {
+        // a value is never in an empty list; "IN ()" is no valid SQL
+        return SQL_NEVER;
+      }
       String operator = SCALAR_OPERATORS.get(in.getClass());
 
       String mainExpression = children.get(0);
@@ -1982,7 +2155,7 @@ public class FilterEncoderSql {
               String semiJoin = mainExpression;
               return elements.get().stream()
                   .map(element -> String.format(semiJoin, "", " IN (" + element + ")"))
-                  .collect(Collectors.joining(" AND ", "(", ")"));
+                  .collect(Collectors.joining(SQL_AND, "(", ")"));
             }
           }
           // for a single required value the `HAVING count(distinct …) = 1` is tautological (every
@@ -2087,14 +2260,15 @@ public class FilterEncoderSql {
       String operator = LOGICAL_OPERATORS.get(not.getClass());
 
       String operation = withoutSpatialIndexPredicates(children.get(0), acceleratedPredicates);
-      if (operation.contains(SQL_SELECT_START)) {
+      if (operation.contains(SQL_SELECT_START) || SQL_NEVER.equals(operation)) {
         // The child predicate is (or contains) an EXISTS-style semi-join on a joined property
         // (A.id IN (SELECT ... WHERE <predicate>)). The string surgery below would push the
         // negation into the subquery, negating the inner predicate (exists a related row that
         // does NOT match) instead of the whole predicate (NO related row matches): features
         // without any related row are dropped by the INNER join and multi-valued properties get
         // any- instead of all-semantics. Wrap instead — the outer operand (A.<sortKey>) is never
-        // null, so NOT (...) is the exact logical negation.
+        // null, so NOT (...) is the exact logical negation. An empty IN list is the constant
+        // "never" without an IN to replace.
         return negate(operation);
       }
       int pos = -1;
@@ -2742,6 +2916,10 @@ public class FilterEncoderSql {
         return encodeInResultSetByKey((InResultSetByKey) scalarOperation);
       }
 
+      if (scalarOperation instanceof InResultSetByGeometry) {
+        return encodeInResultSetByGeometry((InResultSetByGeometry) scalarOperation);
+      }
+
       if (scalarOperation instanceof InResultSet) {
         return encodeInResultSet((InResultSet) scalarOperation, children.get(0));
       }
@@ -2804,7 +2982,7 @@ public class FilterEncoderSql {
               consumerTargets.get(),
               consumerProperty);
         }
-        return "1 = 0";
+        return SQL_NEVER;
       }
 
       // if the result set has been materialized into a table, reference it directly so the producer
@@ -2822,7 +3000,7 @@ public class FilterEncoderSql {
       if (inResultSet.getMaterializedValues().isPresent()) {
         List<Object> values = inResultSet.getMaterializedValues().get();
         if (values.isEmpty()) {
-          return "1 = 0";
+          return SQL_NEVER;
         }
         String list =
             values.stream()
@@ -2849,15 +3027,13 @@ public class FilterEncoderSql {
     }
 
     /**
-     * A composite-key result set is a semi-join on several key parts at once. It is encoded as
-     * EXISTS rather than as a row-constructor IN so that the negation is exact: with IN, a NULL in
-     * any key part would make NOT IN unknown and drop the feature, although "this key is not a
-     * member" is what the filter asks for. EXISTS also keeps the three sources of a result set —
-     * materialized table, inlined values, re-derived producer — in one shape.
+     * A composite-key result set is a semi-join on several key parts at once, see {@link
+     * ResultSetKeyPredicate}.
      */
     @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
     private String encodeInResultSetByKey(InResultSetByKey inResultSet) {
       List<String> keyColumns = new ArrayList<>();
+      List<SchemaBase.Type> keyTypes = new ArrayList<>();
 
       for (Property property : inResultSet.getProperties()) {
         String name = property.getName().replaceAll(REGEX_STRIP_QUOTES, "");
@@ -2892,41 +3068,33 @@ public class FilterEncoderSql {
         }
 
         keyColumns.add(String.format(expression, "", ""));
+        keyTypes.add(column.second().getType());
       }
 
       List<String> valueColumns = resultSetValueColumns(inResultSet.getKeyNames().size());
+      List<String> keyValues = resultSetKeyValues(inResultSet, valueColumns, keyTypes);
+
+      ResultSetKeyPredicate predicate = new ResultSetKeyPredicate(keyColumns);
 
       if (inResultSet.getMaterializedTable().isPresent()) {
-        return existsInResultSet(
-            String.format("%s %s", inResultSet.getMaterializedTable().get(), RESULT_SET_ALIAS),
-            valueColumns,
-            keyColumns,
-            "");
+        return predicate.withMemberTable(inResultSet.getMaterializedTable().get(), keyValues, "");
       }
 
       if (inResultSet.getMaterializedValues().isPresent()) {
-        List<List<Object>> members = inResultSet.getMaterializedValues().get();
+        // a member with a null key part never matches, since null equals nothing
+        List<List<String>> members =
+            inResultSet.getMaterializedValues().get().stream()
+                .filter(member -> member.stream().noneMatch(Objects::isNull))
+                .map(member -> member.stream().map(FilterEncoderSql::renderInlineLiteral).toList())
+                .toList();
 
         if (members.isEmpty()) {
-          return "1 = 0";
+          return SQL_NEVER;
         }
 
-        String values =
-            members.stream()
-                .map(
-                    member ->
-                        member.stream()
-                            .map(FilterEncoderSql::renderInlineLiteral)
-                            .collect(Collectors.joining(", ")))
-                .map(member -> "(" + member + ")")
-                .collect(Collectors.joining(", "));
-
-        return existsInResultSet(
-            String.format(
-                "(VALUES %s) %s (%s)", values, RESULT_SET_ALIAS, String.join(", ", valueColumns)),
-            valueColumns,
-            keyColumns,
-            "");
+        return members.size() <= ResultSetKeyPredicate.MEMBER_TUPLES_MAX
+            ? predicate.withMemberTuples(members, resultSetKeyCasts(inResultSet, keyTypes))
+            : predicate.withMemberValues(members, valueColumns, keyValues);
       }
 
       boolean outermost = collector == null;
@@ -2936,30 +3104,130 @@ public class FilterEncoderSql {
               inResultSet.getSetName(),
               () -> resultSetProducerSelectByKey(inResultSet, true, coll));
 
-      return existsInResultSet(
-          String.format("%s %s", cteName, RESULT_SET_ALIAS),
-          valueColumns,
-          keyColumns,
-          outermost ? coll.renderWith(sqlDialect) + " " : "");
+      return predicate.withMemberTable(
+          cteName, keyValues, outermost ? coll.renderWith(sqlDialect) + " " : "");
     }
 
-    private String existsInResultSet(
-        String fromClause, List<String> valueColumns, List<String> keyColumns, String with) {
-      StringBuilder conditions = new StringBuilder();
+    /**
+     * The member geometries come from a materialized table that holds them prepared, or from the
+     * producer table, joined by the materialized ids or selected by the producing query.
+     */
+    private String encodeInResultSetByGeometry(InResultSetByGeometry inResultSet) {
+      Tuple<String, String> consumer = consumerGeometry(inResultSet);
+      ResultSetGeometryPredicate predicate =
+          new ResultSetGeometryPredicate(
+              sqlDialect,
+              geometryTests(),
+              nativeCrs.getCode(),
+              spatialIndexes,
+              mapping.getMainTable().getName(),
+              consumer.second(),
+              consumer.first());
 
-      for (int i = 0; i < keyColumns.size(); i++) {
-        if (i > 0) {
-          conditions.append(" AND ");
-        }
-        conditions
-            .append(RESULT_SET_ALIAS)
-            .append('.')
-            .append(valueColumns.get(i))
-            .append(" = ")
-            .append(keyColumns.get(i));
+      if (inResultSet.getMaterializedValues().filter(List::isEmpty).isPresent()
+          || inResultSet.getMaterializedExtent().filter(List::isEmpty).isPresent()) {
+        return SQL_NEVER;
+      }
+      if (inResultSet.getMaterializedGeometryTable().isPresent()) {
+        return predicate.withPreparedMembers(
+            inResultSet, inResultSet.getMaterializedGeometryTable().get());
       }
 
-      return String.format("EXISTS (%sSELECT 1 FROM %s WHERE %s)", with, fromClause, conditions);
+      boolean outermost = collector == null;
+      CteCollector coll = outermost ? new CteCollector() : collector;
+      ResultSetGeometrySource source = ResultSetGeometrySource.of(inResultSet, mappingResolver);
+      String select =
+          String.format(
+              "SELECT %s AS %s FROM %s%s",
+              source.geometryColumn(),
+              RESULT_SET_GEOMETRY_COLUMN,
+              source.from(),
+              resultSetGeometryCondition(inResultSet, source, coll));
+
+      return predicate.withMembers(
+          inResultSet,
+          select,
+          outermost && !coll.isEmpty() ? coll.renderWith(sqlDialect) + " " : "");
+    }
+
+    /**
+     * The geometry of the consuming feature type, which must be a column of the main table: the
+     * qualified column and the name of the column.
+     */
+    private Tuple<String, String> consumerGeometry(InResultSetByGeometry inResultSet) {
+      Property property = inResultSet.getProperty();
+      String name = property.getName().replaceAll(REGEX_STRIP_QUOTES, "");
+
+      de.ii.xtraplatform.base.domain.util.Tuple<SqlQuerySchema, SqlQueryColumn> column =
+          mapping
+              .getColumnForValue(name)
+              .orElseThrow(
+                  () ->
+                      new IllegalArgumentException(
+                          String.format(
+                              "Filter is invalid. The property '%s' of %s is unknown for this feature type.",
+                              name, InResultSetByGeometry.TYPE)));
+
+      if (column.second().getType() != SchemaBase.Type.GEOMETRY) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Filter is invalid. The property '%s' of %s is not a geometry.",
+                name, InResultSetByGeometry.TYPE));
+      }
+      if (!column.first().getRelations().isEmpty()) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Filter is invalid. The property '%s' of %s is not on the main table of this feature type. The geometry of %s must be on the main table.",
+                name, InResultSetByGeometry.TYPE, InResultSetByGeometry.TYPE));
+      }
+
+      String expression = property.accept(this);
+
+      if (!operandHasSelect(expression) || expression.contains(SQL_SELECT_START)) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Filter is invalid. The property '%s' of %s cannot be encoded as a single column.",
+                name, InResultSetByGeometry.TYPE));
+      }
+
+      return Tuple.of(String.format(expression, "", ""), column.second().getName());
+    }
+
+    /**
+     * The values of the key parts in the result set, converted to the type of the key part of this
+     * feature type where the two differ, for example a number that the producing feature type holds
+     * as a string ("001") and this feature type as an integer (1). The key columns of this feature
+     * type stay unconverted, so that their indexes can be used.
+     */
+    private List<String> resultSetKeyValues(
+        InResultSetByKey inResultSet, List<String> valueColumns, List<SchemaBase.Type> keyTypes) {
+      List<Optional<String>> casts = resultSetKeyCasts(inResultSet, keyTypes);
+      List<String> values = new ArrayList<>();
+      for (int i = 0; i < valueColumns.size(); i++) {
+        String value = RESULT_SET_ALIAS + "." + valueColumns.get(i);
+        values.add(casts.get(i).map(type -> ResultSetKeyPredicate.cast(value, type)).orElse(value));
+      }
+      return values;
+    }
+
+    /**
+     * Per key part, the SQL type to convert a result-set value to, where the result set holds the
+     * key part in a different type than this feature type.
+     */
+    private List<Optional<String>> resultSetKeyCasts(
+        InResultSetByKey inResultSet, List<SchemaBase.Type> keyTypes) {
+      List<SchemaBase.Type> producerTypes =
+          inResultSet.getProducerType().isPresent()
+              ? resultSetValueTypesByKey(inResultSet)
+              : keyTypes;
+      List<Optional<String>> casts = new ArrayList<>();
+      for (int i = 0; i < keyTypes.size(); i++) {
+        casts.add(
+            producerTypes.get(i) == keyTypes.get(i)
+                ? Optional.empty()
+                : Optional.ofNullable(KEY_CAST_TYPES.get(keyTypes.get(i))));
+      }
+      return casts;
     }
 
     @Override
@@ -2976,12 +3244,21 @@ public class FilterEncoderSql {
       String functionEnd = string.substring(string.indexOf(DUMMY_PLACEHOLDER) + 5);
 
       String operation =
-          String.format(FORMAT_VALUE_OPERATOR_VALUE, functionEnd, operator, secondExpression);
+          String.format(
+              FORMAT_LIKE_OPERATION,
+              functionEnd,
+              operator,
+              secondExpression,
+              sqlDialect.getLikeEscapeClause());
       return String.format(expressions.get(0), functionStart, operation);
     }
 
     @Override
     public String visit(In in, List<String> children) {
+      if (hasNoValues(in)) {
+        // a value is never in an empty list; "IN ()" is no valid SQL
+        return SQL_NEVER;
+      }
       String operator = SCALAR_OPERATORS.get(in.getClass());
 
       String mainExpression = children.get(0);
@@ -3377,7 +3654,7 @@ public class FilterEncoderSql {
               String semiJoin = mainExpression;
               return elements.get().stream()
                   .map(element -> String.format(semiJoin, "", " IN (" + element + ")"))
-                  .collect(Collectors.joining(" AND ", "(", ")"));
+                  .collect(Collectors.joining(SQL_AND, "(", ")"));
             }
           }
           // for a single required value the `HAVING count(distinct …) = 1` is tautological (every
@@ -3482,14 +3759,15 @@ public class FilterEncoderSql {
       String operator = LOGICAL_OPERATORS.get(not.getClass());
 
       String operation = withoutSpatialIndexPredicates(children.get(0), acceleratedPredicates);
-      if (operation.contains(SQL_SELECT_START)) {
+      if (operation.contains(SQL_SELECT_START) || SQL_NEVER.equals(operation)) {
         // The child predicate is (or contains) an EXISTS-style semi-join on a joined property
         // (A.id IN (SELECT ... WHERE <predicate>)). The string surgery below would push the
         // negation into the subquery, negating the inner predicate (exists a related row that
         // does NOT match) instead of the whole predicate (NO related row matches): features
         // without any related row are dropped by the INNER join and multi-valued properties get
         // any- instead of all-semantics. Wrap instead — the outer operand (A.<sortKey>) is never
-        // null, so NOT (...) is the exact logical negation.
+        // null, so NOT (...) is the exact logical negation. An empty IN list is the constant
+        // "never" without an IN to replace.
         return negate(operation);
       }
       int pos = -1;
