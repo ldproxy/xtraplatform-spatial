@@ -31,7 +31,6 @@ import de.ii.xtraplatform.features.domain.FeatureEventHandler.ModifiableContext;
 import de.ii.xtraplatform.features.domain.FeatureQueriesExtension.LIFECYCLE_HOOK;
 import de.ii.xtraplatform.features.domain.FeatureStream.ResultBase;
 import de.ii.xtraplatform.features.domain.ImmutableSchemaMapping.Builder;
-import de.ii.xtraplatform.features.domain.MultiFeatureQuery.SubQuery;
 import de.ii.xtraplatform.features.domain.SchemaBase.Scope;
 import de.ii.xtraplatform.features.domain.transform.FeatureTokenTransformerDecrypt;
 import de.ii.xtraplatform.features.domain.transform.PropertyEncryption;
@@ -48,7 +47,6 @@ import de.ii.xtraplatform.values.domain.Values;
 import java.io.IOException;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -729,16 +727,8 @@ public abstract class AbstractFeatureProvider<
           featureQuery.getType(), createMapping(featureQuery, withScope, propertyTransformations));
     }
 
-    if (query instanceof MultiFeatureQuery) {
-      // multiple queries may use the same feature type; the mapping is per type, so the
-      // projections of such queries are merged
-      Map<String, TypeQuery> queriesByType = new LinkedHashMap<>();
-      for (SubQuery subQuery : ((MultiFeatureQuery) query).getQueries()) {
-        queriesByType.merge(
-            subQuery.getType(), subQuery, AbstractFeatureProvider::mergeProjections);
-      }
-
-      return queriesByType.entrySet().stream()
+    if (query instanceof MultiFeatureQuery multiFeatureQuery) {
+      return multiFeatureQuery.queriesByType().entrySet().stream()
           .map(
               entry ->
                   Map.entry(
@@ -749,22 +739,6 @@ public abstract class AbstractFeatureProvider<
     }
 
     return Map.of();
-  }
-
-  private static TypeQuery mergeProjections(TypeQuery query1, TypeQuery query2) {
-    List<String> fields =
-        query1.getFields().contains("*") || query2.getFields().contains("*")
-            ? List.of("*")
-            : java.util.stream.Stream.concat(
-                    query1.getFields().stream(), query2.getFields().stream())
-                .distinct()
-                .toList();
-
-    return ImmutableSubQuery.builder()
-        .from((SubQuery) query1)
-        .fields(fields)
-        .skipGeometry(query1.skipGeometry() && query2.skipGeometry())
-        .build();
   }
 
   private SchemaMapping createMapping(

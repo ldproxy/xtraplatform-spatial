@@ -17,12 +17,14 @@ import de.ii.xtraplatform.features.domain.ImmutableMultiFeatureQuery
 import de.ii.xtraplatform.features.domain.ImmutableSubQuery
 import de.ii.xtraplatform.features.domain.MappingOperationResolver
 import de.ii.xtraplatform.features.domain.MappingRuleFixtures
+import de.ii.xtraplatform.features.domain.SchemaMapping
 import de.ii.xtraplatform.features.json.app.DecoderFactoryJson
 import de.ii.xtraplatform.features.sql.app.DecoderFactorySqlExpression
 import de.ii.xtraplatform.features.sql.app.FeatureQueryEncoderSql
 import de.ii.xtraplatform.features.sql.app.FilterEncoderSql
 import de.ii.xtraplatform.features.sql.app.SqlMappingDeriver
 import de.ii.xtraplatform.features.sql.app.SqlQueryTemplatesDeriver
+import de.ii.xtraplatform.features.sql.app.SqlQueryTemplatesSelector
 import de.ii.xtraplatform.streams.app.ReactiveRx
 import de.ii.xtraplatform.streams.domain.Reactive
 import spock.lang.Shared
@@ -63,10 +65,12 @@ class SqlConnectorMaxFeaturesSpec extends Specification {
         def schema = FeatureSchemaFixtures.fromYaml("concat_root_objects")
                 .accept(new MappingOperationResolver(), List.of())
         def rules = MappingRuleFixtures.fromYaml("concat_root_objects")
-        def templates = mappingDeriver.derive(rules, schema).stream().map(templatesDeriver::derive).toList()
+        def mappings = mappingDeriver.derive(rules, schema)
+        def templates = mappings.stream().map(templatesDeriver::derive).toList()
         assert templates.size() == 2
 
         encoder = new FeatureQueryEncoderSql(Map.of("concat", templates), Map.of("concat", templates),
+                new SqlQueryTemplatesSelector(Map.of("concat", mappings), Map.of("concat", templates), templatesDeriver, { SchemaMapping.of(schema) }, Map.of()),
                 new ImmutableQueryGeneratorSettings.Builder().build())
     }
 
