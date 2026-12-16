@@ -148,6 +148,25 @@ class FeatureSchemaGeometryTypesSpec extends Specification {
         withoutGeom.effectiveGeometryType == GeometryType.ANY
     }
 
+    def "non-concat feature: getSecondaryGeometries() does not include the primary geometry"() {
+        given:
+        def builder = new ImmutableFeatureSchema.Builder()
+                .name("test").type(SchemaBase.Type.OBJECT).sourcePath("/t")
+                .putProperties2("geometry", new ImmutableFeatureSchema.Builder()
+                        .sourcePath("geom").type(SchemaBase.Type.GEOMETRY)
+                        .geometryType(GeometryType.POLYGON).role(SchemaBase.Role.PRIMARY_GEOMETRY))
+        def withoutSecondary = builder.build()
+        def withSecondary = builder
+                .putProperties2("centroid", new ImmutableFeatureSchema.Builder()
+                        .sourcePath("centroid").type(SchemaBase.Type.GEOMETRY)
+                        .geometryType(GeometryType.POINT).role(SchemaBase.Role.SECONDARY_GEOMETRY))
+                .build()
+
+        expect:
+        withoutSecondary.secondaryGeometries.isEmpty()
+        withSecondary.secondaryGeometries*.name == ["centroid"]
+    }
+
     def "concat with two branches, same primary geometry type: list has 2 entries, effective is that type"() {
         when:
         def schema = concatFeature(GeometryType.MULTI_POLYGON, GeometryType.MULTI_POLYGON)

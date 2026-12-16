@@ -19,6 +19,8 @@ import de.ii.xtraplatform.features.domain.ConnectorFactory;
 import de.ii.xtraplatform.features.domain.FeatureProviderDataV2;
 import de.ii.xtraplatform.features.domain.ImmutableProviderCommonData;
 import de.ii.xtraplatform.features.domain.ProviderData;
+import de.ii.xtraplatform.features.domain.TypesResolver;
+import de.ii.xtraplatform.features.domain.transform.DefaultRolesResolver;
 import de.ii.xtraplatform.features.gml.domain.FeatureProviderWfsData;
 import de.ii.xtraplatform.features.gml.domain.ImmutableFeatureProviderWfsData;
 import de.ii.xtraplatform.features.gml.infra.WfsClientBasicFactoryDefault;
@@ -121,6 +123,16 @@ public class FeatureProviderWfsFactory
         Map<String, List<String>> types = featureProviderWfsAuto.analyze(data);
 
         data = featureProviderWfsAuto.generate(data, types, ignore -> {});
+      }
+
+      TypesResolver rolesResolver = new DefaultRolesResolver();
+
+      if (rolesResolver.needsResolving(data.getTypes())) {
+        data =
+            new ImmutableFeatureProviderWfsData.Builder()
+                .from(data)
+                .types(rolesResolver.resolve(data.getTypes()))
+                .build();
       }
 
       return data;

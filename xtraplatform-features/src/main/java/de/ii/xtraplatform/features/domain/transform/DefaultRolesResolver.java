@@ -9,87 +9,137 @@ package de.ii.xtraplatform.features.domain.transform;
 
 import de.ii.xtraplatform.features.domain.FeatureSchema;
 import de.ii.xtraplatform.features.domain.ImmutableFeatureSchema;
-import de.ii.xtraplatform.features.domain.ImmutableFeatureSchema.Builder;
+import de.ii.xtraplatform.features.domain.SchemaBase;
 import de.ii.xtraplatform.features.domain.SchemaBase.Role;
 import de.ii.xtraplatform.features.domain.TypesResolver;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
+/**
+ * Sets the default roles in feature types and embedded features: without a primary geometry, the
+ * first geometry is the primary geometry; without a primary instant or interval, the first temporal
+ * property is the primary instant.
+ *
+ * <p>The roles must be set on the complete schema. In a schema that has been reduced to some of its
+ * properties, the first geometry or temporal property may be a different one.
+ *
+ * <p>In a feature type with concat, the roles are set in each of the concatenated types, so the
+ * resolver has to run before the concat is resolved.
+ */
 public class DefaultRolesResolver implements TypesResolver {
 
   @Override
   public boolean needsResolving(
       FeatureSchema property, boolean isFeature, boolean isInConcat, boolean isInCoalesce) {
-    boolean feature =
-        isFeature
-            && ((property.getPrimaryGeometry().isPresent()
-                    && property
-                        .getPrimaryGeometry()
-                        .filter(FeatureSchema::isPrimaryGeometry)
-                        .isEmpty())
-                || (property.getPrimaryInstant().isPresent()
-                    && property
-                        .getPrimaryInstant()
-                        .filter(FeatureSchema::isPrimaryInstant)
-                        .isEmpty()));
-    boolean embedded =
-        property.isEmbeddedFeature()
-            && ((property.getEmbeddedPrimaryGeometry().isPresent()
-                    && property
-                        .getEmbeddedPrimaryGeometry()
-                        .filter(FeatureSchema::isEmbeddedPrimaryGeometry)
-                        .isEmpty())
-                || (property.getEmbeddedPrimaryInstant().isPresent()
-                    && property
-                        .getEmbeddedPrimaryInstant()
-                        .filter(FeatureSchema::isEmbeddedPrimaryInstant)
-                        .isEmpty()));
-    return feature || embedded;
+    if (property.isEmbeddedFeature()) {
+      return needsRoles(property, true, hasTemporalRole(property, true));
+    }
+    if (!isFeature) {
+      return false;
+    }
+    if (property.getConcat().isEmpty()) {
+      return property.isFeature() && needsRoles(property, false, hasTemporalRole(property, false));
+    }
+
+    boolean hasTemporalRole = hasIntervalInConcat(property);
+
+    return property.getConcat().stream()
+        .anyMatch(part -> needsRoles(part, false, hasTemporalRole || hasTemporalRole(part, false)));
   }
 
   @Override
-  @SuppressWarnings("PMD.CognitiveComplexity")
   public FeatureSchema resolve(FeatureSchema property, List<FeatureSchema> parents) {
-    boolean isEmbedded = property.isEmbeddedFeature();
-    Optional<FeatureSchema> primaryGeometry =
-        isEmbedded ? property.getEmbeddedPrimaryGeometry() : property.getPrimaryGeometry();
-    Optional<FeatureSchema> primaryInstant =
-        isEmbedded ? property.getEmbeddedPrimaryInstant() : property.getPrimaryInstant();
+    if (property.isEmbeddedFeature() || property.getConcat().isEmpty()) {
+      boolean isEmbedded = property.isEmbeddedFeature();
 
-    ImmutableFeatureSchema.Builder builder =
-        new ImmutableFeatureSchema.Builder().from(property).propertyMap(new HashMap<>());
+      return withRoles(property, isEmbedded, hasTemporalRole(property, isEmbedded));
+    }
 
-    property
-        .getPropertyMap()
-        .forEach(
-            (name, prop) -> {
-              if (primaryGeometry.isPresent()
-                  && prop.isSpatial()
-                  && Objects.equals(prop.getName(), primaryGeometry.get().getName())) {
-                Builder builder2 = new Builder().from(prop);
-                if (isEmbedded) {
-                  builder2.embeddedRole(Role.PRIMARY_GEOMETRY);
-                } else {
-                  builder2.role(Role.PRIMARY_GEOMETRY);
-                }
-                builder.putPropertyMap(name, builder2.build());
-              } else if (primaryInstant.isPresent()
-                  && prop.isTemporal()
-                  && Objects.equals(prop.getName(), primaryInstant.get().getName())) {
-                Builder builder2 = new Builder().from(prop);
-                if (isEmbedded) {
-                  builder2.embeddedRole(Role.PRIMARY_INSTANT);
-                } else {
-                  builder2.role(Role.PRIMARY_INSTANT);
-                }
-                builder.putPropertyMap(name, builder2.build());
-              } else {
-                builder.putPropertyMap(name, prop);
-              }
-            });
+    boolean hasTemporalRole = hasIntervalInConcat(property);
 
-    return builder.build();
+    return new ImmutableFeatureSchema.Builder()
+        .from(property)
+        .concat(
+            property.getConcat().stream()
+                .map(
+                    part -> withRoles(part, false, hasTemporalRole || hasTemporalRole(part, false)))
+                .toList())
+        .build();
+  }
+
+  private static boolean needsRoles(
+      FeatureSchema schema, boolean isEmbedded, boolean hasTemporalRole) {
+    return defaultGeometry(schema, isEmbedded).isPresent()
+        || defaultInstant(schema, hasTemporalRole).isPresent();
+  }
+
+  private static FeatureSchema withRoles(
+      FeatureSchema schema, boolean isEmbedded, boolean hasTemporalRole) {
+    Optional<String> geometry = defaultGeometry(schema, isEmbedded);
+    Optional<String> instant = defaultInstant(schema, hasTemporalRole);
+    Map<String, FeatureSchema> properties = new LinkedHashMap<>(schema.getPropertyMap());
+
+    geometry.ifPresent(
+        name ->
+            properties.computeIfPresent(
+                name, (key, prop) -> withRole(prop, Role.PRIMARY_GEOMETRY, isEmbedded)));
+    instant.ifPresent(
+        name ->
+            properties.computeIfPresent(
+                name, (key, prop) -> withRole(prop, Role.PRIMARY_INSTANT, isEmbedded)));
+
+    return new ImmutableFeatureSchema.Builder().from(schema).propertyMap(properties).build();
+  }
+
+  private static FeatureSchema withRole(FeatureSchema property, Role role, boolean isEmbedded) {
+    ImmutableFeatureSchema.Builder builder = new ImmutableFeatureSchema.Builder().from(property);
+
+    return isEmbedded ? builder.embeddedRole(role).build() : builder.role(role).build();
+  }
+
+  private static Optional<String> defaultGeometry(FeatureSchema schema, boolean isEmbedded) {
+    return hasProperty(
+            schema,
+            isEmbedded ? SchemaBase::isEmbeddedPrimaryGeometry : SchemaBase::isPrimaryGeometry)
+        ? Optional.empty()
+        : firstProperty(schema, SchemaBase::isSpatial);
+  }
+
+  private static Optional<String> defaultInstant(FeatureSchema schema, boolean hasTemporalRole) {
+    return hasTemporalRole ? Optional.empty() : firstProperty(schema, SchemaBase::isTemporal);
+  }
+
+  private static boolean hasTemporalRole(FeatureSchema schema, boolean isEmbedded) {
+    return isEmbedded
+        ? hasProperty(schema, SchemaBase::isEmbeddedPrimaryInstant)
+            || hasProperty(schema, SchemaBase::isEmbeddedPrimaryIntervalStart)
+            || hasProperty(schema, SchemaBase::isEmbeddedPrimaryIntervalEnd)
+        : hasProperty(schema, SchemaBase::isPrimaryInstant) || hasInterval(schema);
+  }
+
+  // A primary instant takes precedence over a primary interval, so with a default instant in one
+  // of the concatenated types, the interval of the others would no longer be used in filters.
+  private static boolean hasIntervalInConcat(FeatureSchema schema) {
+    return schema.getConcat().stream().anyMatch(DefaultRolesResolver::hasInterval);
+  }
+
+  private static boolean hasInterval(FeatureSchema schema) {
+    return hasProperty(schema, SchemaBase::isPrimaryIntervalStart)
+        || hasProperty(schema, SchemaBase::isPrimaryIntervalEnd);
+  }
+
+  private static boolean hasProperty(FeatureSchema schema, Predicate<FeatureSchema> predicate) {
+    return schema.getAllNestedFeatureProperties().stream().anyMatch(predicate);
+  }
+
+  private static Optional<String> firstProperty(
+      FeatureSchema schema, Predicate<FeatureSchema> predicate) {
+    return schema.getPropertyMap().entrySet().stream()
+        .filter(entry -> predicate.test(entry.getValue()))
+        .map(Map.Entry::getKey)
+        .findFirst();
   }
 }

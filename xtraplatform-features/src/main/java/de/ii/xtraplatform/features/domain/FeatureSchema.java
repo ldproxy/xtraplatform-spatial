@@ -1373,7 +1373,7 @@ public interface FeatureSchema
           .collect(Collectors.toList());
     }
 
-    return getPrimaryGeometry().stream().collect(Collectors.toList());
+    return getSecondaryGeometry().stream().collect(Collectors.toList());
   }
 
   default FeatureSchema accept(FeatureSchemaTransformer visitor, List<FeatureSchema> parents) {
