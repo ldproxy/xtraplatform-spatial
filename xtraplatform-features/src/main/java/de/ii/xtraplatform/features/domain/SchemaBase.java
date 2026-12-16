@@ -402,8 +402,7 @@ public interface SchemaBase<T extends SchemaBase<T>> {
     }
     return getAllNestedFeatureProperties().stream()
         .filter(SchemaBase::isPrimaryGeometry)
-        .findFirst()
-        .or(() -> getProperties().stream().filter(SchemaBase::isSpatial).findFirst());
+        .findFirst();
   }
 
   @JsonIgnore
@@ -427,8 +426,7 @@ public interface SchemaBase<T extends SchemaBase<T>> {
     }
     return getAllNestedFeatureProperties().stream()
         .filter(SchemaBase::isEmbeddedPrimaryGeometry)
-        .findFirst()
-        .or(() -> getProperties().stream().filter(SchemaBase::isSpatial).findFirst());
+        .findFirst();
   }
 
   @JsonIgnore
@@ -491,12 +489,7 @@ public interface SchemaBase<T extends SchemaBase<T>> {
     }
     return getAllNestedFeatureProperties().stream()
         .filter(SchemaBase::isPrimaryInstant)
-        .findFirst()
-        .or(
-            () ->
-                getPrimaryInterval().isEmpty()
-                    ? getProperties().stream().filter(SchemaBase::isTemporal).findFirst()
-                    : Optional.empty());
+        .findFirst();
   }
 
   @JsonIgnore
@@ -520,12 +513,7 @@ public interface SchemaBase<T extends SchemaBase<T>> {
     }
     return getAllNestedFeatureProperties().stream()
         .filter(SchemaBase::isEmbeddedPrimaryInstant)
-        .findFirst()
-        .or(
-            () ->
-                getEmbeddedPrimaryInterval().isEmpty()
-                    ? getProperties().stream().filter(SchemaBase::isTemporal).findFirst()
-                    : Optional.empty());
+        .findFirst();
   }
 
   @JsonIgnore

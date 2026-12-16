@@ -16,16 +16,17 @@ import de.ii.xtraplatform.entities.domain.EntityDataBuilder;
 import de.ii.xtraplatform.entities.domain.PersistentEntity;
 import de.ii.xtraplatform.features.domain.ConnectorFactory;
 import de.ii.xtraplatform.features.domain.FeatureProviderDataV2;
-import de.ii.xtraplatform.features.domain.FeatureSchema;
 import de.ii.xtraplatform.features.domain.ImmutableProviderCommonData;
 import de.ii.xtraplatform.features.domain.ProviderData;
 import de.ii.xtraplatform.features.domain.SchemaFragmentResolver;
 import de.ii.xtraplatform.features.domain.SchemaReferenceResolver;
+import de.ii.xtraplatform.features.domain.TypesResolver;
+import de.ii.xtraplatform.features.domain.transform.DefaultRolesResolver;
 import de.ii.xtraplatform.features.graphql.domain.FeatureProviderGraphQlData;
 import de.ii.xtraplatform.features.graphql.domain.ImmutableFeatureProviderGraphQlData;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
-import java.util.Map;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -90,12 +91,23 @@ public class FeatureProviderGraphQlFactory
   public EntityData hydrateData(EntityData entityData) {
     FeatureProviderGraphQlData data = (FeatureProviderGraphQlData) entityData;
 
-    SchemaReferenceResolver resolver = new SchemaReferenceResolver(data, schemaResolvers);
+    List<TypesResolver> resolvers =
+        List.of(new SchemaReferenceResolver(data, schemaResolvers), new DefaultRolesResolver());
 
+    for (TypesResolver resolver : resolvers) {
+      data = applyTypesResolver(data, resolver);
+    }
+
+    return data;
+  }
+
+  private FeatureProviderGraphQlData applyTypesResolver(
+      FeatureProviderGraphQlData data, TypesResolver resolver) {
     if (resolver.needsResolving(data.getTypes())) {
-      Map<String, FeatureSchema> types = resolver.resolve(data.getTypes());
-
-      return new ImmutableFeatureProviderGraphQlData.Builder().from(data).types(types).build();
+      return new ImmutableFeatureProviderGraphQlData.Builder()
+          .from(data)
+          .types(resolver.resolve(data.getTypes()))
+          .build();
     }
 
     return data;
