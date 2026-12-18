@@ -11,10 +11,8 @@ import com.google.common.collect.ImmutableMap;
 import de.ii.xtraplatform.features.domain.FeatureSchema;
 import de.ii.xtraplatform.features.domain.ImmutableFeatureSchema;
 import de.ii.xtraplatform.features.domain.SchemaVisitorTopDown;
-import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -93,27 +91,39 @@ public class OnlySortables implements SchemaVisitorTopDown<FeatureSchema, Featur
         return null;
       }
 
-      Map<String, FeatureSchema> visitedPropertiesMap =
+      List<FeatureSchema> sortables =
           visitedProperties.stream()
               .filter(Objects::nonNull)
-              .map(
-                  featureSchema ->
-                      new SimpleImmutableEntry<>(
-                          featureSchema.getFullPathAsString(pathSeparator), featureSchema))
-              .collect(
-                  ImmutableMap.toImmutableMap(
-                      Entry::getKey, Entry::getValue, (first, second) -> second));
-
-      List<FeatureSchema> visitedConcat =
-          schema.getConcat().stream()
-              .map(concatSchema -> concatSchema.accept(this, parents))
+              .map(OnlyQueryables::cleanupPaths)
               .collect(Collectors.toList());
 
       return new ImmutableFeatureSchema.Builder()
           .from(schema)
-          .propertyMap(visitedPropertiesMap)
-          .concat(visitedConcat)
+          .propertyMap(inAllConcatMembers(sortables, Math.max(1, schema.getConcat().size())))
+          .concat(List.of())
           .build();
+    }
+
+    // in a type with multiple main tables, a property can only be a sortable if every main table
+    // has it, because the sort keys are applied to the query of each main table
+    private Map<String, FeatureSchema> inAllConcatMembers(
+        List<FeatureSchema> sortables, int memberCount) {
+      Map<String, Long> occurrences =
+          sortables.stream()
+              .collect(
+                  Collectors.groupingBy(
+                      sortable -> sortable.getFullPathAsString(pathSeparator),
+                      Collectors.counting()));
+
+      return sortables.stream()
+          .filter(
+              sortable ->
+                  occurrences.get(sortable.getFullPathAsString(pathSeparator)) == memberCount)
+          .collect(
+              ImmutableMap.toImmutableMap(
+                  sortable -> sortable.getFullPathAsString(pathSeparator),
+                  sortable -> sortable,
+                  (first, second) -> second));
     }
 
     private void logIncompatibleSortable(FeatureSchema schema) {
