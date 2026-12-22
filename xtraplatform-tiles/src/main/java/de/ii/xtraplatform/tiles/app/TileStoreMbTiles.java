@@ -7,8 +7,10 @@
  */
 package de.ii.xtraplatform.tiles.app;
 
+import com.google.common.collect.Range;
 import de.ii.xtraplatform.base.domain.LogContext;
 import de.ii.xtraplatform.blobs.domain.ResourceStore;
+import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.tiles.domain.Cache.Storage;
 import de.ii.xtraplatform.tiles.domain.ImmutableMbtilesMetadata;
 import de.ii.xtraplatform.tiles.domain.ImmutableVectorLayer;
@@ -38,6 +40,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +56,8 @@ public final class TileStoreMbTiles implements TileStore {
   private final String providerId;
   private final ResourceStore rootStore;
   private final Map<String, Map<String, TileGenerationSchema>> tileSchemas;
+  private final Map<String, Map<String, Range<Integer>>> levels;
+  private final Function<String, Optional<BoundingBox>> bounds;
   private final Map<String, MbtilesTileset> tileSets;
   private final Optional<TileMatrixPartitions> partitions;
   // the tile matrix set is only necessary for writable MBTiles files,
@@ -68,14 +74,29 @@ public final class TileStoreMbTiles implements TileStore {
                         entry.getKey(), new MbtilesTileset(entry.getValue(), false)))
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
-    return new TileStoreMbTiles("", null, tileSets, Map.of(), Optional.empty(), Optional.empty());
+    return new TileStoreMbTiles(
+        "",
+        null,
+        tileSets,
+        Map.of(),
+        Map.of(),
+        tileset -> Optional.empty(),
+        Optional.empty(),
+        Optional.empty());
   }
 
+  /**
+   * @param levels the levels that are stored, by tileset and tile matrix set
+   * @param bounds the area in which a tileset may have data in CRS84, if known; evaluated when a
+   *     file is created
+   */
   @SuppressWarnings("PMD.AvoidCatchingGenericException")
   static TileStore readWrite(
       ResourceStore rootStore,
       String providerId,
       Map<String, Map<String, TileGenerationSchema>> tileSchemas,
+      Map<String, Map<String, Range<Integer>>> levels,
+      Function<String, Optional<BoundingBox>> bounds,
       Map<String, Set<String>> tileMatrixSets,
       Optional<TileMatrixSetRepository> tileMatrixSetRepository,
       Optional<TileMatrixPartitions> partitions,
@@ -88,10 +109,9 @@ public final class TileStoreMbTiles implements TileStore {
               key(tileset, tms),
               createTileSet(
                   rootStore,
-                  providerId,
                   tileset,
                   tms,
-                  getVectorLayers(tileSchemas, tileset),
+                  () -> getMetadata(providerId, tileset, tms, tileSchemas, levels, bounds),
                   partitions,
                   tileSchemas.get(tileset).isEmpty(),
                   strictlySeeded));
@@ -106,7 +126,14 @@ public final class TileStoreMbTiles implements TileStore {
       throw e;
     }
     return new TileStoreMbTiles(
-        providerId, rootStore, tileSets, tileSchemas, partitions, tileMatrixSetRepository);
+        providerId,
+        rootStore,
+        tileSets,
+        tileSchemas,
+        levels,
+        bounds,
+        partitions,
+        tileMatrixSetRepository);
   }
 
   private TileStoreMbTiles(
@@ -114,11 +141,15 @@ public final class TileStoreMbTiles implements TileStore {
       ResourceStore rootStore,
       Map<String, MbtilesTileset> tileSets,
       Map<String, Map<String, TileGenerationSchema>> tileSchemas,
+      Map<String, Map<String, Range<Integer>>> levels,
+      Function<String, Optional<BoundingBox>> bounds,
       Optional<TileMatrixPartitions> partitions,
       Optional<TileMatrixSetRepository> tileMatrixSetRepository) {
     this.providerId = providerId;
     this.rootStore = rootStore;
     this.tileSchemas = tileSchemas;
+    this.levels = levels;
+    this.bounds = bounds;
     this.tileSets = tileSets;
     this.partitions = partitions;
     this.tileMatrixSetRepository = tileMatrixSetRepository;
@@ -221,10 +252,16 @@ public final class TileStoreMbTiles implements TileStore {
             key(tile),
             createTileSet(
                 rootStore,
-                providerId,
                 tile.getTileset(),
                 tile.getTileMatrixSet().getId(),
-                getVectorLayers(tileSchemas, tile.getTileset()),
+                () ->
+                    getMetadata(
+                        providerId,
+                        tile.getTileset(),
+                        tile.getTileMatrixSet().getId(),
+                        tileSchemas,
+                        levels,
+                        bounds),
                 partitions,
                 false,
                 false));
@@ -437,14 +474,38 @@ public final class TileStoreMbTiles implements TileStore {
         .build();
   }
 
-  // TODO: minzoom, maxzoom, bounds, center // NOPMD
-  @SuppressWarnings("PMD.CyclomaticComplexity")
-  private static MbtilesTileset createTileSet(
-      ResourceStore rootStore,
+  // TODO: center // NOPMD
+  private static MbtilesMetadata getMetadata(
       String name,
       String tileset,
       String tileMatrixSet,
-      List<VectorLayer> vectorLayers,
+      Map<String, Map<String, TileGenerationSchema>> tileSchemas,
+      Map<String, Map<String, Range<Integer>>> levels,
+      Function<String, Optional<BoundingBox>> bounds) {
+    Optional<Range<Integer>> zoomLevels =
+        Optional.ofNullable(levels.getOrDefault(tileset, Map.of()).get(tileMatrixSet));
+
+    return ImmutableMbtilesMetadata.builder()
+        .name(name)
+        .format(tileSchemas.get(tileset).isEmpty() ? TilesFormat.PNG : TilesFormat.MVT)
+        .minzoom(zoomLevels.map(Range::lowerEndpoint))
+        .maxzoom(zoomLevels.map(Range::upperEndpoint))
+        .bounds(
+            bounds
+                .apply(tileset)
+                .map(
+                    bbox -> List.of(bbox.getXmin(), bbox.getYmin(), bbox.getXmax(), bbox.getYmax()))
+                .orElse(List.of()))
+        .vectorLayers(getVectorLayers(tileSchemas, tileset))
+        .build();
+  }
+
+  @SuppressWarnings("PMD.CyclomaticComplexity")
+  private static MbtilesTileset createTileSet(
+      ResourceStore rootStore,
+      String tileset,
+      String tileMatrixSet,
+      Supplier<MbtilesMetadata> metadata,
       Optional<TileMatrixPartitions> partitions,
       boolean isRaster,
       boolean strictlySeeded)
@@ -464,15 +525,8 @@ public final class TileStoreMbTiles implements TileStore {
           "Could not create MBTiles file. Make sure you have a writable localizable source defined in cfg.yml.");
     }
 
-    MbtilesMetadata md =
-        ImmutableMbtilesMetadata.builder()
-            .name(name)
-            .format(isRaster ? TilesFormat.PNG : TilesFormat.MVT)
-            .vectorLayers(vectorLayers)
-            .build();
-
     if (partitions.isPresent()) {
-      return new MbtilesTileset(filePath.get(), md, partitions, isRaster, strictlySeeded);
+      return new MbtilesTileset(filePath.get(), metadata, partitions, isRaster, strictlySeeded);
     }
 
     if (rootStore.has(relPath)) {
@@ -480,7 +534,8 @@ public final class TileStoreMbTiles implements TileStore {
     }
 
     try {
-      return new MbtilesTileset(filePath.get(), md, Optional.empty(), isRaster, strictlySeeded);
+      return new MbtilesTileset(
+          filePath.get(), metadata, Optional.empty(), isRaster, strictlySeeded);
     } catch (FileAlreadyExistsException e) {
       throw new IllegalStateException( // NOPMD
           "A MBTiles file already exists. It must have been created by a parallel thread, which should not occur. MBTiles file creation must be synchronized.");

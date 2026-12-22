@@ -40,6 +40,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
@@ -68,7 +69,7 @@ public class MbtilesTileset {
       "The metadata entry '%s' in an Mbtiles container has an invalid value '%s'";
   private final Path tilesetPath;
   private final Mutex mutex;
-  private final MbtilesMetadata metadata;
+  private final Supplier<MbtilesMetadata> metadata;
   private final Optional<TileMatrixPartitions> partitions;
   private final boolean numericTileIds;
   private final String tileMapTable;
@@ -112,9 +113,12 @@ public class MbtilesTileset {
     this(tilesetPath, null, Optional.empty(), isRaster, true, Mutex.create());
   }
 
+  /**
+   * @param metadata the metadata for new files, it is determined when a file is created
+   */
   public MbtilesTileset(
       Path tilesetPath,
-      MbtilesMetadata metadata,
+      Supplier<MbtilesMetadata> metadata,
       Optional<TileMatrixPartitions> partitions,
       boolean isRaster,
       boolean strictlySeeded)
@@ -130,7 +134,7 @@ public class MbtilesTileset {
 
   private MbtilesTileset(
       Path tilesetPath,
-      MbtilesMetadata metadata,
+      Supplier<MbtilesMetadata> metadata,
       Optional<TileMatrixPartitions> partitions,
       boolean isRaster,
       boolean mustExist,
@@ -149,7 +153,8 @@ public class MbtilesTileset {
 
     if (Objects.isNull(metadata)) {
       try {
-        this.metadata = getMetadata(); // NOPMD
+        MbtilesMetadata existingMetadata = getMetadata(); // NOPMD
+        this.metadata = () -> existingMetadata;
       } catch (SQLException | IOException e) {
         throw new IllegalStateException(
             String.format("Could not read metadata from Mbtiles file: %s", tilesetPath), e);
@@ -353,7 +358,7 @@ public class MbtilesTileset {
         Files.createDirectories(path.getParent());
         connection = SqlHelper.getConnection(path, false);
         try {
-          initMbtilesDb(metadata, connection);
+          initMbtilesDb(getMetadata(path), connection);
         } catch (SQLException | IOException e) {
           throw new IllegalStateException(
               String.format("Could not create new Mbtiles file: %s", path), e);
@@ -376,6 +381,23 @@ public class MbtilesTileset {
         mutex.release();
       }
     }
+  }
+
+  private MbtilesMetadata getMetadata(Path path) {
+    if (partitions.isEmpty()) {
+      return metadata.get();
+    }
+
+    // all tiles in a partition are from the same level
+    int level =
+        partitions.get()
+            .getPartitionScope(path.getFileName().toString().replace(MBTILES_SUFFIX, ""))[0];
+
+    return ImmutableMbtilesMetadata.builder()
+        .from(metadata.get())
+        .minzoom(level)
+        .maxzoom(level)
+        .build();
   }
 
   private void releaseConnection(@Nullable Connection connection) throws SQLException {
