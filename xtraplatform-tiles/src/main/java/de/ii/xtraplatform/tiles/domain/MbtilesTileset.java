@@ -484,7 +484,7 @@ public class MbtilesTileset {
                     builder2.minzoom(layer.get(MINZOOM).asDouble());
                   }
                   if (layer.has(MAXZOOM)) {
-                    builder2.minzoom(layer.get(MAXZOOM).asDouble());
+                    builder2.maxzoom(layer.get(MAXZOOM).asDouble());
                   }
                   ObjectNode fields = (ObjectNode) layer.get("fields");
                   for (Iterator<Entry<String, JsonNode>> it = fields.fields(); it.hasNext(); ) {
