@@ -11,6 +11,7 @@ import com.google.common.base.Splitter;
 import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.features.domain.SchemaBase.Type;
+import de.ii.xtraplatform.features.domain.Tuple;
 import de.ii.xtraplatform.features.sql.domain.SchemaSql.PropertyTypeInfo;
 import de.ii.xtraplatform.features.sql.infra.db.SqlDbmsAdapterGpkg;
 import java.time.Instant;
@@ -63,6 +64,14 @@ public class SqlDialectGpkg implements SqlDialect {
   public String applyToExtent(String column, boolean is3d) {
     // Extent() results in a 2D Polygon in Spatialite
     return String.format("ST_AsText(Extent(%s))", column);
+  }
+
+  @Override
+  public Optional<Tuple<String, String>> applyToExtentCenter(String column) {
+    return Optional.of(
+        Tuple.of(
+            String.format("(MbrMinX(%1$s) + MbrMaxX(%1$s)) / 2", column),
+            String.format("(MbrMinY(%1$s) + MbrMaxY(%1$s)) / 2", column)));
   }
 
   @Override

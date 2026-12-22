@@ -9,6 +9,7 @@ package de.ii.xtraplatform.features.domain;
 
 import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
+import java.util.List;
 import java.util.Optional;
 import org.threeten.extra.Interval;
 
@@ -19,6 +20,19 @@ public interface FeatureExtents {
   Optional<BoundingBox> getSpatialExtent(String typeName);
 
   Optional<BoundingBox> getSpatialExtent(String typeName, EpsgCrs crs);
+
+  /**
+   * Determine where the data of a type is located within its spatial extent. Every feature is
+   * completely inside one of the bounding boxes.
+   *
+   * @param typeName the name of the type
+   * @param maxClusters the maximum number of bounding boxes, at least 1
+   * @return the bounding boxes in the native CRS; empty, if there is no data, if the extent is not
+   *     computed from the data or if clusters are not supported by the provider
+   */
+  default List<BoundingBox> getSpatialExtentClusters(String typeName, int maxClusters) {
+    return List.of();
+  }
 
   Optional<Interval> getTemporalExtent(String typeName);
 }

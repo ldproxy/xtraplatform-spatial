@@ -162,6 +162,14 @@ public class SqlDialectPgis implements SqlDialect {
   }
 
   @Override
+  public Optional<Tuple<String, String>> applyToExtentCenter(String column) {
+    return Optional.of(
+        Tuple.of(
+            String.format("(ST_XMin(%1$s) + ST_XMax(%1$s)) / 2", column),
+            String.format("(ST_YMin(%1$s) + ST_YMax(%1$s)) / 2", column)));
+  }
+
+  @Override
   public String castToBigInt(int value) {
     return String.format("%d::bigint", value);
   }
