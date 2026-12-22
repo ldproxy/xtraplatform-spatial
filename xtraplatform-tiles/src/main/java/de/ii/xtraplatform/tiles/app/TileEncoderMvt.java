@@ -26,6 +26,7 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import no.ecc.vectortile.VectorTileDecoder;
@@ -34,12 +35,15 @@ import no.ecc.vectortile.VectorTileEncoder;
 public class TileEncoderMvt implements TileEncoder {
 
   private final Function<String, Optional<BoundingBox>> tilesetBounds;
+  private final Predicate<String> hasNoFeatures;
   private final CrsTransformerFactory crsTransformerFactory;
 
   public TileEncoderMvt(
       Function<String, Optional<BoundingBox>> tilesetBounds,
+      Predicate<String> hasNoFeatures,
       CrsTransformerFactory crsTransformerFactory) {
     this.tilesetBounds = tilesetBounds;
+    this.hasNoFeatures = hasNoFeatures;
     this.crsTransformerFactory = crsTransformerFactory;
   }
 
@@ -67,7 +71,7 @@ public class TileEncoderMvt implements TileEncoder {
     for (String tileset : tilesets) {
       // a tileset without data in the area of the tile cannot contribute a layer; without this
       // check, a tile that is not in the cache, because it was not seeded, would be generated
-      if (isOutsideBounds(tileset, tileBounds)) {
+      if (hasNoData(tileset, tileBounds)) {
         continue;
       }
 
@@ -122,12 +126,13 @@ public class TileEncoderMvt implements TileEncoder {
     }
   }
 
-  private boolean isOutsideBounds(String tileset, Optional<BoundingBox> tileBounds) {
-    return tileBounds.isPresent()
-        && tilesetBounds
-            .apply(tileset)
-            .filter(bounds -> !BoundingBox.intersects(bounds, tileBounds.get()))
-            .isPresent();
+  private boolean hasNoData(String tileset, Optional<BoundingBox> tileBounds) {
+    return hasNoFeatures.test(tileset)
+        || tileBounds.isPresent()
+            && tilesetBounds
+                .apply(tileset)
+                .filter(bounds -> !BoundingBox.intersects(bounds, tileBounds.get()))
+                .isPresent();
   }
 
   private List<String> getLayerTilesets(
