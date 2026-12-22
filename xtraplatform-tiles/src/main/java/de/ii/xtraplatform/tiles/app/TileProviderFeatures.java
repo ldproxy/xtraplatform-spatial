@@ -364,6 +364,8 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                     cache.getStorage(),
                     id,
                     getTileSchemas(tileGenerator, tilesets, rasterTilesets),
+                    getStoredRanges(cache),
+                    this::getTilesetBounds,
                     tileMatrixSets,
                     tileMatrixSetRepository,
                     partitions);
@@ -374,6 +376,8 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                       cacheStore,
                       id,
                       getTileSchemas(tileGenerator, tilesets, rasterTilesets),
+                      getStoredRanges(cache),
+                      this::getTilesetBounds,
                       tileMatrixSets,
                       tileMatrixSetRepository,
                       partitions,
@@ -445,6 +449,35 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                                         cache.getTilesetTmsRanges().get(tileset)),
                                     getTilesetRanges(getVectorTilesetId(tileset).orElseThrow()))))))
         .collect(MapStreams.toMap());
+  }
+
+  /**
+   * The levels of the vector tilesets that are stored in the files of the cache. Caches with the
+   * same type and storage share their files.
+   */
+  Map<String, Map<String, Range<Integer>>> getStoredRanges(Cache cache) {
+    Map<String, Map<String, Range<Integer>>> stored = new LinkedHashMap<>();
+
+    getData().getCaches().stream()
+        .filter(
+            other -> other.getType() == cache.getType() && other.getStorage() == cache.getStorage())
+        .map(this::getCacheRanges)
+        .forEach(
+            ranges ->
+                getData()
+                    .getTilesets()
+                    .keySet()
+                    .forEach(
+                        tileset ->
+                            ranges
+                                .get(tileset)
+                                .forEach(
+                                    (tms, range) ->
+                                        stored
+                                            .computeIfAbsent(tileset, key -> new LinkedHashMap<>())
+                                            .merge(tms, range, Range::span))));
+
+    return stored;
   }
 
   private Map<String, Range<Integer>> mergeCacheRanges(

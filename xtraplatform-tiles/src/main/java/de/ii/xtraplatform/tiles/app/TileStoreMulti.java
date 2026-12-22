@@ -10,9 +10,11 @@ package de.ii.xtraplatform.tiles.app;
 import static de.ii.xtraplatform.base.domain.util.LambdaWithException.consumerMayThrow;
 
 import com.google.common.collect.Lists;
+import com.google.common.collect.Range;
 import de.ii.xtraplatform.base.domain.LogContext;
 import de.ii.xtraplatform.base.domain.util.Tuple;
 import de.ii.xtraplatform.blobs.domain.ResourceStore;
+import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.tiles.domain.Cache;
 import de.ii.xtraplatform.tiles.domain.Cache.Storage;
 import de.ii.xtraplatform.tiles.domain.TileGenerationSchema;
@@ -38,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.NotImplementedException;
@@ -54,6 +57,8 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
   private final Cache.Storage storage;
   private final String tileSetName;
   private final Map<String, Map<String, TileGenerationSchema>> tileSchemas;
+  private final Map<String, Map<String, Range<Integer>>> levels;
+  private final Function<String, Optional<BoundingBox>> bounds;
   private final List<Tuple<TileStore, ResourceStore>> active;
   private final Map<String, Map<String, List<TileMatrixSetLimits>>> dirty;
   private final Map<String, Set<String>> tileMatrixSets;
@@ -67,6 +72,8 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
       Storage storage,
       String tileSetName,
       Map<String, Map<String, TileGenerationSchema>> tileSchemas,
+      Map<String, Map<String, Range<Integer>>> levels,
+      Function<String, Optional<BoundingBox>> bounds,
       Map<String, Set<String>> tileMatrixSets,
       Optional<TileMatrixSetRepository> tileMatrixSetRepository,
       Optional<TileMatrixPartitions> partitions) {
@@ -74,6 +81,8 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
     this.storage = storage;
     this.tileSetName = tileSetName;
     this.tileSchemas = tileSchemas;
+    this.levels = levels;
+    this.bounds = bounds;
     this.tileMatrixSets = tileMatrixSets;
     this.tileMatrixSetRepository = tileMatrixSetRepository;
     this.partitions = partitions;
@@ -286,6 +295,8 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
             blobStore,
             tileSetName,
             tileSchemas,
+            levels,
+            bounds,
             tileMatrixSets,
             tileMatrixSetRepository,
             partitions,
