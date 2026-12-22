@@ -49,12 +49,18 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import javax.measure.Unit;
 import org.osgeo.proj.Units;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @SuppressWarnings("PMD.CouplingBetweenObjects")
 public class TileGeneratorFeatures extends AbstractVolatileComposed implements TileGenerator {
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(TileGeneratorFeatures.class);
 
   private static final Map<
           MediaType, Function<TileGenerationContext, ? extends FeatureTokenEncoder<?>>>
@@ -79,6 +85,8 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
   private final Set<TileBuilder> tileBuilders;
   private final Map<String, DelayedVolatile<FeatureProvider>> featureProviders;
   private final Map<String, TileBuilder> tileBuilderForProvider;
+  private final Set<String> tilesetsWithoutFeatures;
+  private final ReentrantLock withoutFeaturesLock;
   private final boolean async;
 
   @SuppressWarnings("PMD.ConstructorCallsOverridableMethod")
@@ -98,6 +106,8 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
     this.tileBuilders = tileBuilders;
     this.featureProviders = new LinkedHashMap<>();
     this.tileBuilderForProvider = new LinkedHashMap<>();
+    this.tilesetsWithoutFeatures = ConcurrentHashMap.newKeySet();
+    this.withoutFeaturesLock = new ReentrantLock();
     this.async = asyncStartup;
 
     if (async) {
@@ -244,10 +254,14 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
       throw new IllegalStateException("Feature provider has no CRS support.");
     }
 
-    // if the tileset is sparse, check, if the tile is outside the extent of the feature data;
-    // if yes, return an empty tile. An absent extent means the extent is unknown, e.g. because
-    // the computation failed; only an extent that is known not to intersect the tile proves
-    // that there is nothing to generate, everything else goes through the regular generation
+    // if the tileset is sparse, check, if there are no features at all or if the tile is outside
+    // the extent of the feature data; if yes, return an empty tile. An absent extent alone means
+    // the extent is unknown, e.g. because the computation failed; only an extent that is known not
+    // to intersect the tile proves that there is nothing to generate, everything else goes through
+    // the regular generation
+    if (Boolean.TRUE.equals(tileset.getSparse()) && hasNoFeatures(tileQuery.getTileset())) {
+      return EMPTY_TILES.get(tileQuery.getMediaType());
+    }
     if (Boolean.TRUE.equals(tileset.getSparse()) && featureProvider.extents().isAvailable()) {
       String featureType = tileset.getFeatureType().orElse(tileQuery.getTileset());
       if (featureProvider
@@ -410,6 +424,67 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
     String featureType = tileset.getFeatureType().orElse(tileset.getId());
 
     return featureProvider.extents().get().getSpatialExtent(featureType, OgcCrs.CRS84);
+  }
+
+  @Override
+  public boolean hasNoFeatures(String tilesetId) {
+    return tilesetsWithoutFeatures.contains(tilesetId);
+  }
+
+  @Override
+  public void refreshHasNoFeatures() {
+    // the lock is shared with resetHasNoFeatures, otherwise features that are added between
+    // counting and updating the set would be missed
+    withoutFeaturesLock.lock();
+    try {
+      for (TilesetFeatures tileset : data.getTilesets().values()) {
+        if (!tileset.isCombined() && countIsZero(tileset)) {
+          tilesetsWithoutFeatures.add(tileset.getId());
+        } else {
+          tilesetsWithoutFeatures.remove(tileset.getId());
+        }
+      }
+    } finally {
+      withoutFeaturesLock.unlock();
+    }
+
+    if (LOGGER.isDebugEnabled() && !tilesetsWithoutFeatures.isEmpty()) {
+      LOGGER.debug("Tilesets without features: {}", tilesetsWithoutFeatures);
+    }
+  }
+
+  @Override
+  public void resetHasNoFeatures(String featureType) {
+    withoutFeaturesLock.lock();
+    try {
+      tilesetsWithoutFeatures.removeIf(
+          tilesetId ->
+              Objects.equals(
+                  data.getTilesets().get(tilesetId).getFeatureType().orElse(tilesetId),
+                  featureType));
+    } finally {
+      withoutFeaturesLock.unlock();
+    }
+  }
+
+  /**
+   * The features are only counted, if there is no extent, since a type with an extent has features
+   * and counting them may be expensive. A negative count means that the count is unknown.
+   */
+  private boolean countIsZero(TilesetFeatures tileset) {
+    if (getBounds(tileset.getId()).isPresent()) {
+      return false;
+    }
+
+    FeatureProvider featureProvider =
+        getFeatureProvider(tileset.mergeDefaults(data.getTilesetDefaults()));
+
+    return featureProvider.queries().isAvailable()
+        && featureProvider
+                .queries()
+                .get()
+                .getFeatureCount(tileset.getFeatureType().orElse(tileset.getId()))
+            == 0;
   }
 
   /**

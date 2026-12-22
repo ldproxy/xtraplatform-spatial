@@ -243,7 +243,11 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
 
     this.tileEncoders =
         new TileEncoders(
-            getData(), generatorProviderChain, this::getTilesetBounds, crsTransformerFactory);
+            getData(),
+            generatorProviderChain,
+            this::getTilesetBounds,
+            tileGenerator::hasNoFeatures,
+            crsTransformerFactory);
     current = tileEncoders;
 
     for (int i = 0; i < getData().getCaches().size(); i++) {
@@ -308,6 +312,9 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
     loadMetadata();
 
     registerChangeHandlers();
+
+    // after registering the handlers, so that no added features are missed
+    tileGenerator.refreshHasNoFeatures();
   }
 
   @Override
@@ -1170,6 +1177,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
   public void onDatasetChange(DatasetChange change) {
     try (MdcCloseable ignored =
         LogContext.withCloseable(LogContext.CONTEXT.SERVICE, getId(), true)) {
+      tileGenerator.refreshHasNoFeatures();
       loadMetadata();
     }
   }
@@ -1178,6 +1186,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
   public void onFeatureChange(FeatureChange change) {
     try (MdcCloseable ignored =
         LogContext.withCloseable(LogContext.CONTEXT.SERVICE, getId(), true)) {
+      tileGenerator.resetHasNoFeatures(change.getFeatureType());
       loadMetadata();
     }
   }

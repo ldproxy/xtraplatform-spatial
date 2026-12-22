@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 public class TileEncoders implements ChainedTileProvider {
   private final Map<MediaType, TileEncoder> encoders;
@@ -32,12 +33,14 @@ public class TileEncoders implements ChainedTileProvider {
       TileProviderFeaturesData data,
       ChainedTileProvider generatorProviderChain,
       Function<String, Optional<BoundingBox>> tilesetBounds,
+      Predicate<String> hasNoFeatures,
       CrsTransformerFactory crsTransformerFactory) {
     this.data = data;
     this.generatorProviderChain = generatorProviderChain;
     this.encoders =
         ImmutableMap.of(
-            FeatureEncoderMVT.FORMAT, new TileEncoderMvt(tilesetBounds, crsTransformerFactory));
+            FeatureEncoderMVT.FORMAT,
+            new TileEncoderMvt(tilesetBounds, hasNoFeatures, crsTransformerFactory));
   }
 
   @Override
