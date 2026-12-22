@@ -27,6 +27,21 @@ public interface TileGenerator extends ChainedTileProvider, VolatileComposed {
 
   Optional<BoundingBox> getBounds(String tilesetId);
 
+  /**
+   * Whether it is known that the feature type of the tileset has no features, so that there is
+   * nothing to generate. This is different from unknown bounds, which may also have other reasons,
+   * e.g. that the feature provider cannot determine an extent.
+   */
+  default boolean hasNoFeatures(String tilesetId) {
+    return false;
+  }
+
+  /** Determine again which tilesets have no features, on startup and when the dataset changed. */
+  default void refreshHasNoFeatures() {}
+
+  /** Features of the type were changed, so it is no longer known that there are none. */
+  default void resetHasNoFeatures(String featureType) {}
+
   FeatureSchema getVectorSchema(String tilesetId, MediaType encoding);
 
   Optional<FeatureProvider> getFeatureProvider(String featureProviderId);

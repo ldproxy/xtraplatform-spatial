@@ -1066,12 +1066,19 @@ public class FeatureProviderSql
     String[] cacheKey = {typeName, CACHE_KEY_STATS, "count"};
     String cacheValidator = getData().getStableHash();
 
-    if (cache.hasValid(cacheValidator, cacheKey)) {
+    // the cache survives a restart, so a cached 0 may be from before the data was loaded; since a
+    // count of 0 is taken as proof that there is nothing to query, always verify it
+    long cachedCount =
+        cache.hasValid(cacheValidator, cacheKey)
+            ? cache.get(cacheValidator, Long.class, cacheKey).orElse(0L)
+            : 0L;
+
+    if (cachedCount != 0) {
       if (LOGGER.isDebugEnabled()) {
         LOGGER.debug("Using cached feature count for '{}'", typeName);
       }
 
-      return cache.get(cacheValidator, Long.class, cacheKey).orElse(0L);
+      return cachedCount;
     }
 
     if (LOGGER.isDebugEnabled()) {
