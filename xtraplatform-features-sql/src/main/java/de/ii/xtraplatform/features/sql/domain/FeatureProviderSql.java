@@ -41,6 +41,7 @@ import de.ii.xtraplatform.features.domain.ConnectorFactory;
 import de.ii.xtraplatform.features.domain.DatasetChangeListener;
 import de.ii.xtraplatform.features.domain.DecoderFactories;
 import de.ii.xtraplatform.features.domain.DecoderFactory;
+import de.ii.xtraplatform.features.domain.ExtentClusters;
 import de.ii.xtraplatform.features.domain.ExtentFilters;
 import de.ii.xtraplatform.features.domain.FeatureChangeListener;
 import de.ii.xtraplatform.features.domain.FeatureCrs;
@@ -831,6 +832,7 @@ public class FeatureProviderSql
     LOGGER.debug("Clearing cache for type: {}", type);
     cache.del(type, CACHE_KEY_STATS, "count");
     cache.del(type, CACHE_KEY_STATS, "spatial");
+    cache.del(type, CACHE_KEY_STATS, "spatial-cells");
     cache.del(type, CACHE_KEY_STATS, "temporal");
   }
 
@@ -1176,6 +1178,60 @@ public class FeatureProviderSql
   public Optional<BoundingBox> getSpatialExtent(String typeName, EpsgCrs crs) {
     return getSpatialExtent(typeName)
         .flatMap(boundingBox -> transformSpatialExtent(boundingBox, crs));
+  }
+
+  @Override
+  public List<BoundingBox> getSpatialExtentClusters(String typeName, int maxClusters) {
+    // a configured extent is not computed from the data, clusters would contradict it
+    if (!queryMappings.containsKey(typeName) || getConfiguredSpatialExtent(typeName).isPresent()) {
+      return List.of();
+    }
+
+    return getSpatialExtent(typeName)
+        .map(extent -> ExtentClusters.of(getSpatialExtentCells(typeName, extent), maxClusters))
+        .orElse(List.of());
+  }
+
+  @SuppressWarnings({"PMD.AvoidCatchingGenericException", "PMD.AvoidInstanceofChecksInCatchClause"})
+  private List<BoundingBox> getSpatialExtentCells(String typeName, BoundingBox extent) {
+    double cellSize = ExtentClusters.cellSize(extent);
+
+    if (cellSize <= 0) {
+      return List.of(extent);
+    }
+
+    String[] cacheKey = {typeName, CACHE_KEY_STATS, "spatial-cells"};
+    String cacheValidator = getData().getStableHash();
+
+    if (cache.hasValid(cacheValidator, cacheKey)) {
+      return cache
+          .get(cacheValidator, BoundingBox[].class, cacheKey)
+          .map(List::of)
+          .orElse(List.of());
+    }
+
+    LOGGER.debug("Computing clusters of the spatial extent for '{}'", typeName);
+
+    try {
+      List<BoundingBox> cells =
+          aggregateStatsReader
+              .getSpatialExtentCells(queryMappings.get(typeName), is3dSupported(), extent, cellSize)
+              .on(getStreamRunner())
+              .run()
+              .toCompletableFuture()
+              .join();
+
+      cache.put(cacheValidator, cells.toArray(BoundingBox[]::new), cacheKey);
+
+      return cells;
+    } catch (Throwable e) {
+      Throwable cause =
+          e instanceof CompletionException && Objects.nonNull(e.getCause()) ? e.getCause() : e;
+      LogContext.errorAsWarn(
+          LOGGER, cause, "Cannot compute clusters of the spatial extent for type '{}'", typeName);
+    }
+
+    return List.of();
   }
 
   @Override
