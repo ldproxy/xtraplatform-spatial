@@ -1851,7 +1851,8 @@ public class SqlMutationSession implements FeatureTransactions.Session {
     }
     String suffix = sql.substring(retIdx);
     String body = sql.substring(0, retIdx);
-    int valIdx = body.lastIndexOf(" VALUES (");
+    // the first match, any later one is inside a value from the request
+    int valIdx = body.indexOf(" VALUES (");
     if (valIdx < 0 || !body.endsWith(")")) {
       return null;
     }
