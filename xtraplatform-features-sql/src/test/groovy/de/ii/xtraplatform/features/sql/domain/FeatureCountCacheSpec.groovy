@@ -23,6 +23,7 @@ class FeatureCountCacheSpec extends Specification {
             getData() >> providerData
         }
         setField(provider, "cache", statsCache)
+        setField(provider, "statsCache", new FeatureStatsCache(statsCache))
         setField(provider, "queryMappings", [roads: []])
 
         expect:
