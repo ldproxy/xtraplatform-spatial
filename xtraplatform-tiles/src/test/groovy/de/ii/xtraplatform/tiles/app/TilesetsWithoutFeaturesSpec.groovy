@@ -32,6 +32,11 @@ import de.ii.xtraplatform.tiles.domain.TileQuery
 import de.ii.xtraplatform.tiles.domain.TileResult
 import spock.lang.Specification
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
 class TilesetsWithoutFeaturesSpec extends Specification {
 
     static final BoundingBox BOUNDS = BoundingBox.of(7, 50, 8, 51, OgcCrs.CRS84)
@@ -42,6 +47,7 @@ class TilesetsWithoutFeaturesSpec extends Specification {
     List<String> counted = []
     Map<String, List<BoundingBox>> knownCells = [:]
     List<String> requestedCells = []
+    Closure<?> whileComputingCells = {}
     TileBuilder tileBuilder = Mock()
 
     TileProviderFeaturesData data(boolean sparse) {
@@ -71,7 +77,7 @@ class TilesetsWithoutFeaturesSpec extends Specification {
         FeatureExtents featureExtents = Stub() {
             getSpatialExtent(_) >> { String type -> Optional.ofNullable(knownExtents[type]) }
             getSpatialExtent(_, _) >> { String type, crs -> Optional.ofNullable(knownExtents[type]) }
-            getSpatialExtentCells(_) >> { String type -> requestedCells << type; knownCells.getOrDefault(type, []) }
+            getSpatialExtentCells(_) >> { String type -> requestedCells << type; def cells = knownCells.getOrDefault(type, []); whileComputingCells(); cells }
         }
         FeatureCrs featureCrs = Stub() { getNativeCrs() >> OgcCrs.CRS84 }
         FeatureInfo featureInfo = Stub() {
@@ -263,6 +269,33 @@ class TilesetsWithoutFeaturesSpec extends Specification {
         change                                  || requested
         ({ it.resetHasNoFeatures("water") })    || ["roads", "water", "water"]
         ({ it.refreshHasNoFeatures() })         || ["roads", "water", "roads", "water"]
+    }
+
+    def 'areas that are determined during a change are not used after the change'() {
+        given:
+        knownExtents = [roads: BOUNDS]
+        knownCells = [roads: [BoundingBox.of(7, 50, 7.1, 50.1, OgcCrs.CRS84)]]
+        def computing = new CountDownLatch(1)
+        def finish = new CountDownLatch(1)
+        whileComputingCells = { computing.countDown(); finish.await(10, TimeUnit.SECONDS) }
+        def generator = generator()
+
+        when:
+        def seeding = CompletableFuture.supplyAsync { generator.hasNoFeatures("roads", tile("roads")) }
+        computing.await(10, TimeUnit.SECONDS)
+        knownCells = [roads: [BoundingBox.of(7.45, 50.45, 7.46, 50.46, OgcCrs.CRS84)]]
+        def changed = CompletableFuture.runAsync { change(generator) }
+        // the change is either processed immediately or waits
+        try { changed.get(200, TimeUnit.MILLISECONDS) } catch (TimeoutException ignore) { }
+        finish.countDown()
+        seeding.get(10, TimeUnit.SECONDS)
+        changed.get(10, TimeUnit.SECONDS)
+
+        then:
+        !generator.hasNoFeatures("roads", tile("roads"))
+
+        where:
+        change << [{ it.resetHasNoFeatures("roads") }, { it.refreshHasNoFeatures() }]
     }
 
     def 'it is known for each layer of a combined tile, if there are features in the area of the tile'() {

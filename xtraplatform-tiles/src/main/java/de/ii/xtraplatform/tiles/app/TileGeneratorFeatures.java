@@ -507,7 +507,9 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
             Objects.equals(
                 data.getTilesets().get(tilesetId).getFeatureType().orElse(tilesetId), featureType);
 
-    extentCells.keySet().removeIf(hasFeatureType);
+    // not with removeIf, only remove also waits for cells that are being computed, these are from
+    // before the change
+    data.getTilesets().keySet().stream().filter(hasFeatureType).forEach(extentCells::remove);
 
     withoutFeaturesLock.lock();
     try {

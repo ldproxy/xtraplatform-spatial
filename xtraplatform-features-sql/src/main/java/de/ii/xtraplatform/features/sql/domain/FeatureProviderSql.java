@@ -494,13 +494,13 @@ public class FeatureProviderSql
 
   public static final String ENTITY_SUB_TYPE = "feature/sql";
   public static final String PROVIDER_SUB_TYPE = "SQL";
-  private static final String CACHE_KEY_STATS = "stats";
 
   private final Cql cql;
   private final SqlDbmsAdapters dbmsAdapters;
   private final Map<String, DecoderFactory> subdecoders;
 
   private final Cache cache;
+  private final FeatureStatsCache statsCache;
   private final Scheduler scheduler;
 
   private FeatureQueryEncoderSql queryTransformer;
@@ -590,6 +590,7 @@ public class FeatureProviderSql
     this.cql = cql;
     this.dbmsAdapters = dbmsAdapters;
     this.cache = cache.withPrefix(getEntityType(), getId());
+    this.statsCache = new FeatureStatsCache(this.cache);
     this.scheduler = scheduler;
     this.subdecoders = subdecoders;
     this.cronJob = null;
@@ -830,10 +831,7 @@ public class FeatureProviderSql
 
   private void clearCache(String type) {
     LOGGER.debug("Clearing cache for type: {}", type);
-    cache.del(type, CACHE_KEY_STATS, "count");
-    cache.del(type, CACHE_KEY_STATS, "spatial");
-    cache.del(type, CACHE_KEY_STATS, "spatial-cells");
-    cache.del(type, CACHE_KEY_STATS, "temporal");
+    statsCache.clear(type);
   }
 
   // NOPMD - TODO: implement auto mode for maxConnections=-1, how to get numberOfQueries in
@@ -1065,7 +1063,7 @@ public class FeatureProviderSql
       return -1;
     }
 
-    String[] cacheKey = {typeName, CACHE_KEY_STATS, "count"};
+    String[] cacheKey = {typeName, FeatureStatsCache.KEY, FeatureStatsCache.COUNT};
     String cacheValidator = getData().getStableHash();
 
     // the cache survives a restart, so a cached 0 may be from before the data was loaded; since a
@@ -1088,6 +1086,7 @@ public class FeatureProviderSql
     }
 
     try {
+      long revision = statsCache.getRevision(typeName);
       // count what queries for multiple features return, i.e. within a fixed extent if restricted
       Stream<Long> countGraph =
           aggregateStatsReader.getCount(queryMappings.get(typeName), extentFilters(typeName));
@@ -1104,7 +1103,7 @@ public class FeatureProviderSql
               .toCompletableFuture()
               .join();
 
-      cache.put(cacheValidator, count, cacheKey);
+      statsCache.put(typeName, revision, cacheValidator, count, FeatureStatsCache.COUNT);
 
       return count;
     } catch (Throwable e) {
@@ -1126,7 +1125,7 @@ public class FeatureProviderSql
       return configured;
     }
 
-    String[] cacheKey = {typeName, CACHE_KEY_STATS, "spatial"};
+    String[] cacheKey = {typeName, FeatureStatsCache.KEY, FeatureStatsCache.SPATIAL};
     String cacheValidator = getData().getStableHash();
 
     if (cache.hasValid(cacheValidator, cacheKey)) {
@@ -1153,6 +1152,7 @@ public class FeatureProviderSql
     }
 
     try {
+      long revision = statsCache.getRevision(typeName);
       Stream<Optional<BoundingBox>> extentGraph =
           aggregateStatsReader.getSpatialExtent(queryMappings.get(typeName), is3dSupported());
 
@@ -1161,7 +1161,8 @@ public class FeatureProviderSql
 
       // only cache the result of a successful computation, a failure cached as "no extent"
       // would silently persist, e.g. as empty tiles for the type
-      cache.put(cacheValidator, extent.orElse(null), cacheKey);
+      statsCache.put(
+          typeName, revision, cacheValidator, extent.orElse(null), FeatureStatsCache.SPATIAL);
 
       return extent;
     } catch (Throwable e) {
@@ -1205,7 +1206,7 @@ public class FeatureProviderSql
       return List.of(extent);
     }
 
-    String[] cacheKey = {typeName, CACHE_KEY_STATS, "spatial-cells"};
+    String[] cacheKey = {typeName, FeatureStatsCache.KEY, FeatureStatsCache.SPATIAL_CELLS};
     String cacheValidator = getData().getStableHash();
 
     if (cache.hasValid(cacheValidator, cacheKey)) {
@@ -1218,6 +1219,7 @@ public class FeatureProviderSql
     LOGGER.debug("Computing clusters of the spatial extent for '{}'", typeName);
 
     try {
+      long revision = statsCache.getRevision(typeName);
       List<BoundingBox> cells =
           aggregateStatsReader
               .getSpatialExtentCells(queryMappings.get(typeName), is3dSupported(), extent, cellSize)
@@ -1226,7 +1228,12 @@ public class FeatureProviderSql
               .toCompletableFuture()
               .join();
 
-      cache.put(cacheValidator, cells.toArray(BoundingBox[]::new), cacheKey);
+      statsCache.put(
+          typeName,
+          revision,
+          cacheValidator,
+          cells.toArray(BoundingBox[]::new),
+          FeatureStatsCache.SPATIAL_CELLS);
 
       return cells;
     } catch (Throwable e) {
@@ -1255,7 +1262,7 @@ public class FeatureProviderSql
       return configured;
     }
 
-    String[] cacheKey = {typeName, CACHE_KEY_STATS, "temporal"};
+    String[] cacheKey = {typeName, FeatureStatsCache.KEY, FeatureStatsCache.TEMPORAL};
     String cacheValidator = getData().getStableHash();
 
     if (cache.hasValid(cacheValidator, cacheKey)) {
@@ -1309,6 +1316,7 @@ public class FeatureProviderSql
     }
 
     try {
+      long revision = statsCache.getRevision(typeName);
       Stream<Optional<Interval>> extentGraph =
           aggregateStatsReader.getTemporalExtent(queryMappings.get(typeName));
 
@@ -1317,7 +1325,8 @@ public class FeatureProviderSql
 
       // only cache the result of a successful computation, a failure cached as "no extent"
       // would silently persist
-      cache.put(cacheValidator, extent.orElse(null), cacheKey);
+      statsCache.put(
+          typeName, revision, cacheValidator, extent.orElse(null), FeatureStatsCache.TEMPORAL);
 
       return extent;
     } catch (Throwable e) {
