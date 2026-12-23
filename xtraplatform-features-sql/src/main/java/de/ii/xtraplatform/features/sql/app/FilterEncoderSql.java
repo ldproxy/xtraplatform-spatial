@@ -393,6 +393,31 @@ public class FilterEncoderSql {
   }
 
   /**
+   * A function that is not a custom function is passed on to the database. The function call takes
+   * the place of the column in the operand, so that it is not lost when only the column is used.
+   */
+  private String renderDatabaseFunction(Function function, List<String> children) {
+    SqlIdentifiers.checkFunctionName(function.getName());
+
+    String functionCall =
+        children.stream()
+            .map(this::reduceSelectToColumnForTemplate)
+            .collect(Collectors.joining(",", function.getName() + "(", ")"));
+
+    return children.stream()
+        .filter(this::operandHasSelectForTemplate)
+        .findFirst()
+        .map(operand -> replaceColumn(operand, functionCall))
+        .orElse(functionCall);
+  }
+
+  private String replaceColumn(String operand, String replacement) {
+    return operand.substring(0, operand.indexOf(PLACEHOLDER_1) + PLACEHOLDER_1.length())
+        + replacement
+        + operand.substring(operand.indexOf(PLACEHOLDER_2));
+  }
+
+  /**
    * Replaces all arguments in a single pass, the longest name first, so that an argument is never
    * replaced inside the value of another argument.
    */
@@ -1122,9 +1147,7 @@ public class FilterEncoderSql {
         return customExpression.get();
       }
 
-      SqlIdentifiers.checkFunctionName(function.getName());
-
-      return super.visit(function, children);
+      return renderDatabaseFunction(function, children);
     }
 
     @Override
@@ -2225,9 +2248,7 @@ public class FilterEncoderSql {
         return customExpression.get();
       }
 
-      SqlIdentifiers.checkFunctionName(function.getName());
-
-      return super.visit(function, children);
+      return renderDatabaseFunction(function, children);
     }
 
     @Override

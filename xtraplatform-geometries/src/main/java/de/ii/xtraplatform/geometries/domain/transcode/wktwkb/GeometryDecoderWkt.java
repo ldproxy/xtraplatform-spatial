@@ -40,14 +40,13 @@ public class GeometryDecoderWkt extends AbstractGeometryDecoder {
   }
 
   public Geometry<?> decode(String wkt, Optional<EpsgCrs> crs) throws IOException {
-    return decode(getStreamTokenizer(normalizeWkt(wkt)), crs, null, Set.of(), null);
+    return decodeAll(wkt, crs, Set.of());
   }
 
   public Geometry<?> decodeSimpleFeature(String wkt, Optional<EpsgCrs> crs) throws IOException {
-    return decode(
-        getStreamTokenizer(normalizeWkt(wkt)),
+    return decodeAll(
+        wkt,
         crs,
-        null,
         Set.of(
             GeometryType.POINT,
             GeometryType.LINE_STRING,
@@ -55,8 +54,17 @@ public class GeometryDecoderWkt extends AbstractGeometryDecoder {
             GeometryType.MULTI_POINT,
             GeometryType.MULTI_LINE_STRING,
             GeometryType.MULTI_POLYGON,
-            GeometryType.GEOMETRY_COLLECTION),
-        null);
+            GeometryType.GEOMETRY_COLLECTION));
+  }
+
+  private Geometry<?> decodeAll(String wkt, Optional<EpsgCrs> crs, Set<GeometryType> allowedTypes)
+      throws IOException {
+    StreamTokenizer tokenizer = getStreamTokenizer(normalizeWkt(wkt));
+    Geometry<?> geometry = decode(tokenizer, crs, null, allowedTypes, null);
+    if (tokenizer.nextToken() != StreamTokenizer.TT_EOF) {
+      throw new IllegalStateException("Unexpected text after the WKT geometry.");
+    }
+    return geometry;
   }
 
   @SuppressWarnings({"PMD.CognitiveComplexity", "PMD.CyclomaticComplexity", "PMD.NPathComplexity"})

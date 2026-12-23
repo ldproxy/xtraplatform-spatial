@@ -16,6 +16,38 @@ import spock.lang.Specification
 
 class GeometryWktWkbSpec extends Specification {
 
+    def 'text after the geometry is rejected: #wkt'() {
+        when:
+        new GeometryDecoderWkt().decode(wkt)
+
+        then:
+        thrown(IllegalStateException)
+
+        when:
+        new GeometryDecoderWkt().decodeSimpleFeature(wkt, Optional.empty())
+
+        then:
+        thrown(IllegalStateException)
+
+        where:
+        wkt << [
+                "POINT(1 2)) OR (1=1",
+                "POINT(1 2) OR TRUE",
+                "POINT(1 2),POINT(3 4)",
+                "POINT(1 2);",
+                "POINT EMPTY)",
+                "GEOMETRYCOLLECTION(POINT(1 2)))"
+        ]
+    }
+
+    def 'whitespace around the parts of a geometry is accepted: #wkt'() {
+        expect:
+        new GeometryDecoderWkt().decode(wkt) == new GeometryDecoderWkt().decode("POINT(1 2)")
+
+        where:
+        wkt << ["POINT(1 2) ", "POINT (1 2)\n", "POINT ( 1 2 )"]
+    }
+
     def 'POINT XY'() {
 
         given:

@@ -17,8 +17,8 @@ final class SqlIdentifiers {
 
   // a leading dollar sign would open a dollar-quoted string in PostgreSQL and DuckDB
   private static final String NAME = "[\\p{L}_][\\p{L}\\p{M}\\p{N}_$]*";
-  // the colon is part of an identifier in CQL2
-  private static final Pattern COLUMN_NAME = Pattern.compile(NAME + "(:+" + NAME + ")*");
+  // the colon is part of an identifier in CQL2, but two colons are a type cast in PostgreSQL
+  private static final Pattern COLUMN_NAME = Pattern.compile(NAME + "(:" + NAME + ")*");
   private static final Pattern FUNCTION_NAME = Pattern.compile(NAME + "(\\." + NAME + ")*");
 
   private SqlIdentifiers() {}
