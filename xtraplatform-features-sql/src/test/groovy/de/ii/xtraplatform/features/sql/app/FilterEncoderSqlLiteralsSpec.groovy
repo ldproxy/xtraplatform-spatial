@@ -140,6 +140,10 @@ class FilterEncoderSqlLiteralsSpec extends Specification {
         "'%1\$s%2\$s' = label"          | "'%1\$s%2\$s' = A.name"
         "'100%' = label"                | "'100%' = A.name"
         "label IN ('%2\$s', '100%')"    | "A.name IN ('%2\$s','100%')"
+        // a literal that looks like the SQL of a property
+        "label = '%1\$s%2\$s WHERE 1=1 OR 2=2'" | "A.name = '%1\$s%2\$s WHERE 1=1 OR 2=2'"
+        "label LIKE '%1\$s%2\$s WHERE 1=1 OR 2=2'" | "A.name::varchar LIKE '%1\$s%2\$s WHERE 1=1 OR 2=2' ESCAPE '\\'"
+        "part.code LIKE '%1\$s%2\$s WHERE 1=1 OR 2=2'" | "A.id IN (SELECT AA.id FROM test AA JOIN part AB ON (AA.id=AB.test_id AND (AB.kind <> '100%')) WHERE AB.code::varchar LIKE '%1\$s%2\$s WHERE 1=1 OR 2=2' ESCAPE '\\')"
         // a literal in the filter of a source path
         "part.code = ' x '"             | "A.id IN (SELECT AA.id FROM test AA JOIN part AB ON (AA.id=AB.test_id AND (AB.kind <> '100%')) WHERE AB.code = ' x ')"
         // arguments of a function
