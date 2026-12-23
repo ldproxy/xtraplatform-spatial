@@ -45,6 +45,7 @@ import de.ii.xtraplatform.cql.domain.Like;
 import de.ii.xtraplatform.cql.domain.LogicalOperation;
 import de.ii.xtraplatform.cql.domain.Not;
 import de.ii.xtraplatform.cql.domain.Operand;
+import de.ii.xtraplatform.cql.domain.Parameter;
 import de.ii.xtraplatform.cql.domain.Property;
 import de.ii.xtraplatform.cql.domain.Scalar;
 import de.ii.xtraplatform.cql.domain.ScalarLiteral;
@@ -113,6 +114,7 @@ public class FilterEncoderSql {
   // not be part of an expression before the SQL is complete. It is written as this noncharacter
   // until then, see maskPercent and toSql.
   private static final char MASKED_PERCENT = '\uFFFF';
+  private static final String ERROR_UNBOUND_PARAMETER = "Filter is invalid. Unbound parameter: %s";
 
   private final EpsgCrs nativeCrs;
   private final SqlDialect sqlDialect;
@@ -892,8 +894,7 @@ public class FilterEncoderSql {
                       ? Optional.of(
                           Tuple.of(
                               String.format(
-                                  "%s.%s",
-                                  alias, propertyName.substring(propertyName.lastIndexOf('.') + 1)),
+                                  "%s.%s", alias, SqlIdentifiers.toColumnName(propertyName)),
                               Optional.<String>empty()))
                       : Optional.empty())
           .orElseThrow(
@@ -1121,7 +1122,15 @@ public class FilterEncoderSql {
         return customExpression.get();
       }
 
+      SqlIdentifiers.checkFunctionName(function.getName());
+
       return super.visit(function, children);
+    }
+
+    @Override
+    public String visit(Parameter parameter, List<String> children) {
+      throw new IllegalArgumentException(
+          String.format(ERROR_UNBOUND_PARAMETER, parameter.getName()));
     }
 
     private String reduceToColumn(String expression) {
@@ -1964,8 +1973,7 @@ public class FilterEncoderSql {
                       ? Optional.of(
                           Tuple.of(
                               String.format(
-                                  "%s.%s",
-                                  alias, propertyName.substring(propertyName.lastIndexOf('.') + 1)),
+                                  "%s.%s", alias, SqlIdentifiers.toColumnName(propertyName)),
                               Optional.<String>empty()))
                       : Optional.empty())
           .orElseThrow(
@@ -2217,7 +2225,15 @@ public class FilterEncoderSql {
         return customExpression.get();
       }
 
+      SqlIdentifiers.checkFunctionName(function.getName());
+
       return super.visit(function, children);
+    }
+
+    @Override
+    public String visit(Parameter parameter, List<String> children) {
+      throw new IllegalArgumentException(
+          String.format(ERROR_UNBOUND_PARAMETER, parameter.getName()));
     }
 
     // the ALIKE template matches the pattern against the column value, which for an array in a
@@ -2454,6 +2470,7 @@ public class FilterEncoderSql {
         String list =
             values.stream()
                 .map(FilterEncoderSql::renderInlineLiteral)
+                .map(FilterEncoderSql::maskPercent)
                 .collect(Collectors.joining(", "));
         return String.format(mainExpression, "", String.format(" IN (%s)", list));
       }
@@ -2464,7 +2481,8 @@ public class FilterEncoderSql {
       boolean outermost = collector == null;
       CteCollector coll = outermost ? new CteCollector() : collector;
       String cteName =
-          coll.register(setName, () -> resultSetProducerSelect(inResultSet, true, coll));
+          coll.register(
+              setName, () -> maskPercent(resultSetProducerSelect(inResultSet, true, coll)));
 
       String reference =
           outermost
@@ -3120,7 +3138,7 @@ public class FilterEncoderSql {
               ? aliases.get(allowedColumnPrefixes.indexOf(prefix))
               : aliases.get(aliases.size() - 1);
 
-      return String.format("%s.%s", alias, column);
+      return String.format("%s.%s", alias, SqlIdentifiers.toColumnName(propertyName));
     }
   }
 }

@@ -9,7 +9,6 @@ package de.ii.xtraplatform.features.sql.app;
 
 import com.google.common.collect.ImmutableList;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
-import de.ii.xtraplatform.features.domain.SchemaBase.Type;
 import de.ii.xtraplatform.features.domain.Tuple;
 import de.ii.xtraplatform.features.sql.domain.SqlClient;
 import de.ii.xtraplatform.features.sql.domain.SqlPathDefaults;
@@ -143,7 +142,7 @@ public class FeatureMutationsSql {
                             + mapping.getMainSchema().getName()
                             + "'."));
 
-    String idValue = idColumn.getType() == Type.STRING ? "'" + id + "'" : id;
+    String idValue = SqlLiterals.forType(idColumn.getType(), id);
 
     return () ->
         Tuple.of(
