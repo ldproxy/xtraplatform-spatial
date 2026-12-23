@@ -34,5 +34,18 @@ public interface FeatureExtents {
     return List.of();
   }
 
+  /**
+   * The extents of the data of a type in the cells of a coarse grid, from which the clusters are
+   * derived. More precise than the clusters, there are up to {@link ExtentClusters#GRID_SIZE}²
+   * bounding boxes. Every feature is completely inside one of them.
+   *
+   * @param typeName the name of the type
+   * @return the bounding boxes in the native CRS; empty, if there is no data, if the extent is not
+   *     computed from the data or if this is not supported by the provider
+   */
+  default List<BoundingBox> getSpatialExtentCells(String typeName) {
+    return List.of();
+  }
+
   Optional<Interval> getTemporalExtent(String typeName);
 }

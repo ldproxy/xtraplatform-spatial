@@ -1182,13 +1182,18 @@ public class FeatureProviderSql
 
   @Override
   public List<BoundingBox> getSpatialExtentClusters(String typeName, int maxClusters) {
-    // a configured extent is not computed from the data, clusters would contradict it
+    return ExtentClusters.of(getSpatialExtentCells(typeName), maxClusters);
+  }
+
+  @Override
+  public List<BoundingBox> getSpatialExtentCells(String typeName) {
+    // a configured extent is not computed from the data, cells would contradict it
     if (!queryMappings.containsKey(typeName) || getConfiguredSpatialExtent(typeName).isPresent()) {
       return List.of();
     }
 
     return getSpatialExtent(typeName)
-        .map(extent -> ExtentClusters.of(getSpatialExtentCells(typeName, extent), maxClusters))
+        .map(extent -> getSpatialExtentCells(typeName, extent))
         .orElse(List.of());
   }
 

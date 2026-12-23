@@ -21,6 +21,7 @@ import de.ii.xtraplatform.crs.domain.CrsTransformerFactory;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.crs.domain.OgcCrs;
 import de.ii.xtraplatform.entities.domain.EntityRegistry;
+import de.ii.xtraplatform.features.domain.FeatureExtents;
 import de.ii.xtraplatform.features.domain.FeatureProvider;
 import de.ii.xtraplatform.features.domain.FeatureProviderEntity;
 import de.ii.xtraplatform.features.domain.FeatureSchema;
@@ -52,6 +53,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.measure.Unit;
 import org.osgeo.proj.Units;
 import org.slf4j.Logger;
@@ -77,6 +79,9 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
                       new ImmutablePropertyTransformation.Builder().flatten(".").build())));
   private static final double BUFFER_DEGREE = 0.000_01;
   private static final double BUFFER_METRE = 10.0;
+  // in relation to the size of the tile; only the corners of the tile are transformed to the CRS of
+  // the features, but the edges of the tile may be curved in that CRS
+  private static final double BUFFER_CELLS = 0.05;
 
   private final CrsInfo crsInfo;
   private final CrsTransformerFactory crsTransformerFactory;
@@ -87,6 +92,7 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
   private final Map<String, TileBuilder> tileBuilderForProvider;
   private final Set<String> tilesetsWithoutFeatures;
   private final ReentrantLock withoutFeaturesLock;
+  private final Map<String, List<BoundingBox>> extentCells;
   private final boolean async;
 
   @SuppressWarnings("PMD.ConstructorCallsOverridableMethod")
@@ -108,6 +114,7 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
     this.tileBuilderForProvider = new LinkedHashMap<>();
     this.tilesetsWithoutFeatures = ConcurrentHashMap.newKeySet();
     this.withoutFeaturesLock = new ReentrantLock();
+    this.extentCells = new ConcurrentHashMap<>();
     this.async = asyncStartup;
 
     if (async) {
@@ -259,29 +266,9 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
     // the extent is unknown, e.g. because the computation failed; only an extent that is known not
     // to intersect the tile proves that there is nothing to generate, everything else goes through
     // the regular generation
-    if (Boolean.TRUE.equals(tileset.getSparse()) && hasNoFeatures(tileQuery.getTileset())) {
+    if (Boolean.TRUE.equals(tileset.getSparse())
+        && hasNoFeatures(tileQuery.getTileset(), tileQuery)) {
       return EMPTY_TILES.get(tileQuery.getMediaType());
-    }
-    if (Boolean.TRUE.equals(tileset.getSparse()) && featureProvider.extents().isAvailable()) {
-      String featureType = tileset.getFeatureType().orElse(tileQuery.getTileset());
-      if (featureProvider
-          .extents()
-          .get()
-          .getSpatialExtent(featureType)
-          .filter(
-              bboxFeatures -> {
-                try {
-                  return !BoundingBox.intersects(
-                      bboxFeatures,
-                      tileQuery.getBoundingBox(bboxFeatures.getEpsgCrs(), crsTransformerFactory));
-                } catch (CrsTransformationException e) {
-                  // ignore, assume there are features
-                  return false;
-                }
-              })
-          .isPresent()) {
-        return EMPTY_TILES.get(tileQuery.getMediaType());
-      }
     }
 
     EpsgCrs nativeCrs = featureProvider.crs().get().getNativeCrs();
@@ -309,6 +296,41 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
             clip(tileQuery.getBoundingBox(), getBounds(tileQuery)),
             featureProvider,
             baseTransformations);
+  }
+
+  /**
+   * Whether the tile is outside the extent of the features or in an area within the extent where
+   * there are no features, if the provider knows where the features are located.
+   */
+  private boolean isOutsideOfExtent(
+      TileQuery tileQuery, String tilesetId, String featureType, FeatureExtents extents) {
+    Optional<BoundingBox> extent = extents.getSpatialExtent(featureType);
+
+    if (extent.isEmpty()) {
+      return false;
+    }
+
+    try {
+      BoundingBox tile = tileQuery.getBoundingBox(extent.get().getEpsgCrs(), crsTransformerFactory);
+
+      if (!BoundingBox.intersects(extent.get(), tile)) {
+        return true;
+      }
+
+      // kept in memory, since this is needed for every tile
+      List<BoundingBox> cells =
+          extentCells.computeIfAbsent(
+              tilesetId, ignore -> extents.getSpatialExtentCells(featureType));
+      double buffer =
+          Math.max(tile.getXmax() - tile.getXmin(), tile.getYmax() - tile.getYmin()) * BUFFER_CELLS;
+
+      return !cells.isEmpty()
+          && cells.stream()
+              .noneMatch(cell -> BoundingBox.intersect2d(tile, cell, buffer).isPresent());
+    } catch (CrsTransformationException e) {
+      // ignore, assume there are features
+      return false;
+    }
   }
 
   private PropertyTransformations getPropertyTransformations(
@@ -432,7 +454,32 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
   }
 
   @Override
+  public boolean hasNoFeatures(String tilesetId, TileQuery tile) {
+    if (hasNoFeatures(tilesetId)) {
+      return true;
+    }
+
+    TilesetFeatures tileset =
+        data.getTilesets().get(tilesetId).mergeDefaults(data.getTilesetDefaults());
+
+    if (!Boolean.TRUE.equals(tileset.getSparse()) || tileset.isCombined()) {
+      return false;
+    }
+
+    FeatureProvider featureProvider = getFeatureProvider(tileset);
+
+    return featureProvider.extents().isAvailable()
+        && isOutsideOfExtent(
+            tile,
+            tilesetId,
+            tileset.getFeatureType().orElse(tilesetId),
+            featureProvider.extents().get());
+  }
+
+  @Override
   public void refreshHasNoFeatures() {
+    extentCells.clear();
+
     // the lock is shared with resetHasNoFeatures, otherwise features that are added between
     // counting and updating the set would be missed
     withoutFeaturesLock.lock();
@@ -455,13 +502,16 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
 
   @Override
   public void resetHasNoFeatures(String featureType) {
+    Predicate<String> hasFeatureType =
+        tilesetId ->
+            Objects.equals(
+                data.getTilesets().get(tilesetId).getFeatureType().orElse(tilesetId), featureType);
+
+    extentCells.keySet().removeIf(hasFeatureType);
+
     withoutFeaturesLock.lock();
     try {
-      tilesetsWithoutFeatures.removeIf(
-          tilesetId ->
-              Objects.equals(
-                  data.getTilesets().get(tilesetId).getFeatureType().orElse(tilesetId),
-                  featureType));
+      tilesetsWithoutFeatures.removeIf(hasFeatureType);
     } finally {
       withoutFeaturesLock.unlock();
     }
