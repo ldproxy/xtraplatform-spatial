@@ -25,6 +25,10 @@ import java.util.Locale;
  */
 final class SqlLiterals {
 
+  // Well beyond the range of a double. A number is written with all its digits, so without a limit
+  // a few characters like 1e999999999 would exhaust CPU and memory.
+  private static final int MAX_SCALE = 1000;
+
   private SqlLiterals() {}
 
   @SuppressWarnings("PMD.CyclomaticComplexity")
@@ -75,7 +79,7 @@ final class SqlLiterals {
 
   static String integer(String value) {
     try {
-      return new BigDecimal(value.trim()).toBigIntegerExact().toString();
+      return parseDecimal(value).toBigIntegerExact().toString();
     } catch (NumberFormatException | ArithmeticException e) {
       throw new IllegalArgumentException("not a valid integer value: '" + value + "'", e);
     }
@@ -85,10 +89,18 @@ final class SqlLiterals {
     try {
       // toPlainString avoids scientific notation (e.g. "1E+3"), which is not portable across all
       // SQL dialects.
-      return new BigDecimal(value.trim()).toPlainString();
+      return parseDecimal(value).toPlainString();
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException("not a valid number value: '" + value + "'", e);
     }
+  }
+
+  private static BigDecimal parseDecimal(String value) {
+    BigDecimal decimal = new BigDecimal(value.trim());
+    if (decimal.scale() > MAX_SCALE || decimal.scale() < -MAX_SCALE) {
+      throw new NumberFormatException("exponent out of range");
+    }
+    return decimal;
   }
 
   @SuppressWarnings("PMD.CyclomaticComplexity")
