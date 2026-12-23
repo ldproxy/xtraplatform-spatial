@@ -158,6 +158,27 @@ class FilterEncoderSqlLiteralsSpec extends Specification {
         "label BETWEEN note.text AND 5" | "A.name BETWEEN AB.text AND 5"
     }
 
+    def 'A database function is kept, wherever it is used: #filter'() {
+        expect:
+        filterEncoder.encode(cql.read(filter, Cql.Format.TEXT), mapping) == expected
+
+        where:
+        filter                                     | expected
+        "label = replace(label, 'a', 'b')"         | "A.name = replace(A.name,'a','b')"
+        "replace(label, 'a', 'b') = label"         | "replace(A.name,'a','b') = A.name"
+        "replace(label, 'a', 'b') = 'x'"           | "replace(A.name,'a','b') = 'x'"
+        "'x' = replace(label, 'a', 'b')"           | "'x' = replace(A.name,'a','b')"
+        "label = upper(replace(label, 'a', 'b'))"  | "A.name = UPPER(replace(A.name,'a','b'))"
+        "label = concat(label, label)"             | "A.name = concat(A.name,A.name)"
+        "label = replace(label, '%2\$s', ' WHERE x --')" | "A.name = replace(A.name,'%2\$s',' WHERE x --')"
+        "my_match('a', replace(label, 'a', 'b'))"  | "upper('a') LIKE replace(A.name,'a','b')"
+        "my_match(label, replace(label, 'a', 'b'))" | "upper(A.name) LIKE replace(A.name,'a','b')"
+        "label = my_concat('a', upper(label))"     | "A.name = concat('a', UPPER(A.name))"
+        // a joined table
+        "label = upper(note.text)"                 | "A.name = UPPER(AB.text)"
+        "upper(part.code) = 'X'"                   | "A.id IN (SELECT AA.id FROM test AA JOIN part AB ON (AA.id=AB.test_id AND (AB.kind <> '100%')) WHERE UPPER(AB.code) = 'X')"
+    }
+
     static final String PLACEHOLDERS = "%1\$s | %2\$s"
 
     static InResultSet ids(String setName = "s1", Closure extra = {}) {

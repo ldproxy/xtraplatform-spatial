@@ -50,6 +50,7 @@ class FilterEncoderSqlUntrustedNamesSpec extends Specification {
         '{"op":"=","args":[{"op":"1f","args":[]},"a"]}'                                 || "Filter is invalid. Unknown function: "
         '{"op":"=","args":[{"property":"$$"},"x $$ OR 1=1 --"]}'                        || "Filter is invalid. Unknown property: "
         '{"op":"=","args":[{"property":"a:$$"},"x $$ OR 1=1 --"]}'                      || "Filter is invalid. Unknown property: "
+        '{"op":"=","args":[{"property":"secret::int"},1]}'                              || "Filter is invalid. Unknown property: "
         '{"op":"=","args":[{"property":"label"},{"$parameter":{"1 OR 1=1":{"type":"string"}}}]}' || "Filter is invalid. Unbound parameter: "
     }
 
