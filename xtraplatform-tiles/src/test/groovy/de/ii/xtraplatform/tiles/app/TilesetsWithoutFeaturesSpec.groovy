@@ -40,6 +40,8 @@ class TilesetsWithoutFeaturesSpec extends Specification {
     Map<String, Long> counts = [:]
     Map<String, BoundingBox> knownExtents = [:]
     List<String> counted = []
+    Map<String, List<BoundingBox>> knownCells = [:]
+    List<String> requestedCells = []
     TileBuilder tileBuilder = Mock()
 
     TileProviderFeaturesData data(boolean sparse) {
@@ -69,6 +71,7 @@ class TilesetsWithoutFeaturesSpec extends Specification {
         FeatureExtents featureExtents = Stub() {
             getSpatialExtent(_) >> { String type -> Optional.ofNullable(knownExtents[type]) }
             getSpatialExtent(_, _) >> { String type, crs -> Optional.ofNullable(knownExtents[type]) }
+            getSpatialExtentCells(_) >> { String type -> requestedCells << type; knownCells.getOrDefault(type, []) }
         }
         FeatureCrs featureCrs = Stub() { getNativeCrs() >> OgcCrs.CRS84 }
         FeatureInfo featureInfo = Stub() {
@@ -203,6 +206,80 @@ class TilesetsWithoutFeaturesSpec extends Specification {
         true   | 1L
     }
 
+    def 'a tile of a sparse tileset between the areas with features is empty without a query'() {
+        given:
+        knownExtents = [roads: BOUNDS]
+        knownCells = [roads: [BoundingBox.of(7, 50, 7.1, 50.1, OgcCrs.CRS84), BoundingBox.of(7.9, 50.9, 8, 51, OgcCrs.CRS84)]]
+        def generator = generator()
+
+        expect:
+        generator.generateTile(tile("roads")) == FeatureEncoderMVT.EMPTY_TILE
+        generator.generateTile(tile("roads")) == FeatureEncoderMVT.EMPTY_TILE
+
+        and: "the areas are determined once"
+        requestedCells == ["roads"]
+    }
+
+    def 'a tile is generated, if it may have features'() {
+        given:
+        knownExtents = [roads: BOUNDS]
+        knownCells = [roads: cells]
+        def generator = generator(sparse)
+
+        when:
+        generator.generateTile(tile("roads"))
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains("Unknown feature type 'roads'")
+
+        where:
+        sparse | cells
+        true   | [BoundingBox.of(7.45, 50.45, 7.46, 50.46, OgcCrs.CRS84)]
+        // just outside, the edges of the tile may be curved
+        true   | [BoundingBox.of(7.501, 50.45, 7.6, 50.46, OgcCrs.CRS84)]
+        // not known where the features are
+        true   | []
+        false  | [BoundingBox.of(7, 50, 7.1, 50.1, OgcCrs.CRS84)]
+    }
+
+    def 'the areas with features are determined again after a change'() {
+        given:
+        knownExtents = [roads: BOUNDS, water: BOUNDS]
+        knownCells = [roads: [BoundingBox.of(7, 50, 7.1, 50.1, OgcCrs.CRS84)], water: [BoundingBox.of(7, 50, 7.1, 50.1, OgcCrs.CRS84)]]
+        def generator = generator()
+        generator.generateTile(tile("roads"))
+        generator.generateTile(tile("lakes"))
+
+        when:
+        change(generator)
+        generator.generateTile(tile("roads"))
+        generator.generateTile(tile("lakes"))
+
+        then:
+        requestedCells == requested
+
+        where:
+        change                                  || requested
+        ({ it.resetHasNoFeatures("water") })    || ["roads", "water", "water"]
+        ({ it.refreshHasNoFeatures() })         || ["roads", "water", "roads", "water"]
+    }
+
+    def 'it is known for each layer of a combined tile, if there are features in the area of the tile'() {
+        given:
+        knownExtents = [roads: BOUNDS, water: BOUNDS]
+        knownCells = [roads: [BoundingBox.of(7, 50, 7.1, 50.1, OgcCrs.CRS84)], water: [BoundingBox.of(7.45, 50.45, 7.46, 50.46, OgcCrs.CRS84)]]
+
+        expect:
+        generator(sparse).hasNoFeatures("roads", tile("__all__")) == expected
+        !generator(sparse).hasNoFeatures("lakes", tile("__all__"))
+
+        where:
+        sparse || expected
+        true   || true
+        false  || false
+    }
+
     def 'layers without features are not requested for a combined tile'() {
         given:
         List<String> requested = []
@@ -210,7 +287,7 @@ class TilesetsWithoutFeaturesSpec extends Specification {
             get(_) >> { TileQuery query -> requested << query.getTileset(); TileResult.found(FeatureEncoderMVT.EMPTY_TILE) }
         }
         // no bounds are known for both layers
-        def encoder = new TileEncoderMvt({ Optional.empty() }, { it == "roads" }, Stub(CrsTransformerFactory))
+        def encoder = new TileEncoderMvt({ Optional.empty() }, { tileset, tile -> tileset == "roads" }, Stub(CrsTransformerFactory))
         TileMatrixSetBase tms = Stub() { getTileExtent() >> 4096; getId() >> "WebMercatorQuad" }
         TileQuery query = combinedTile(tms)
 
