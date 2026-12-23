@@ -69,6 +69,15 @@ public interface SqlDialect {
 
   String applyToExtent(String column, boolean is3d);
 
+  /**
+   * @param column the geometry column
+   * @return the expressions for the x and y coordinate of the center of the bounding box of each
+   *     geometry; empty, if extents of groups of geometries are not supported
+   */
+  default Optional<Tuple<String, String>> applyToExtentCenter(String column) {
+    return Optional.empty();
+  }
+
   String applyToString(String string);
 
   String applyToDate(String column, Optional<String> format);
