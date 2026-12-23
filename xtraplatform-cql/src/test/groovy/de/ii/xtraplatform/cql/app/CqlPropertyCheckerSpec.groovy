@@ -59,6 +59,22 @@ class CqlPropertyCheckerSpec extends Specification {
 
     }
 
+    def 'a property in an array is checked: #filter'() {
+        given:
+        CqlPropertyChecker visitor = new CqlPropertyChecker(["doors", "floors"])
+
+        expect:
+        cql.read(filter, format).accept(visitor, true) == invalid
+
+        where:
+        filter                                                                       | format          || invalid
+        "doors IN (floors)"                                                          | Cql.Format.TEXT || []
+        "doors IN (secret)"                                                          | Cql.Format.TEXT || ["secret"]
+        "doors IN (1, secret)"                                                       | Cql.Format.TEXT || ["secret"]
+        "doors IN (CASEI(secret))"                                                   | Cql.Format.TEXT || ["secret"]
+        '{"op":"in","args":[{"property":"doors"},[[{"property":"secret"}]]]}'        | Cql.Format.JSON || ["secret"]
+    }
+
     def 'Test covering visit(Interval, List) and visit(BinaryTemporalOperation, List)'() {
         given:
 
