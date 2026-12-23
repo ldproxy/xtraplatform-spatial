@@ -11,6 +11,7 @@ import de.ii.xtraplatform.base.app.EncryptionImpl
 import de.ii.xtraplatform.features.domain.SchemaBase
 import de.ii.xtraplatform.features.domain.transform.PropertyEncryption
 import spock.lang.Specification
+import spock.lang.Timeout
 
 class SqlLiteralsSpec extends Specification {
 
@@ -81,6 +82,29 @@ class SqlLiteralsSpec extends Specification {
         SchemaBase.Type.FLOAT   | "NaN); DROP"
         SchemaBase.Type.BOOLEAN | "true; DROP TABLE x"
         SchemaBase.Type.INTEGER | ""
+    }
+
+    @Timeout(5)
+    def "a number with an extreme exponent is rejected, not expanded: #type #value"() {
+        when:
+        SqlLiterals.forType(type, value)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        [type, value] << [
+                [SchemaBase.Type.INTEGER, SchemaBase.Type.FLOAT],
+                ["1e1001", "1e20000000", "-1e20000000", "1e-20000000", "1e2147483647", "1e-2147483647"]
+        ].combinations()
+    }
+
+    def "a number in the range of a double is accepted: #value"() {
+        expect:
+        new BigDecimal(SqlLiterals.forType(SchemaBase.Type.FLOAT, value)) == new BigDecimal(value)
+
+        where:
+        value << ["1.7976931348623157E308", "-1.7976931348623157E308", "4.9E-324"]
     }
 
     def "null values become the SQL NULL keyword"() {
