@@ -99,16 +99,15 @@ public class AggregateStatsQueryGenerator {
       double cellSize) {
     String column = getSpatialColumn(spatial, spatialColumn);
 
-    return sqlDialect
-        .applyToExtentCenter(column)
-        .map(
-            center ->
-                String.format(
-                    "SELECT %s FROM %s GROUP BY %s, %s",
-                    sqlDialect.applyToExtent(column, is3d),
-                    getSpatialTables(mapping, spatial),
-                    getCellIndex(center.first(), extent.getXmin(), cellSize),
-                    getCellIndex(center.second(), extent.getYmin(), cellSize)));
+    return sqlDialect.getExtentsByCenterQuery(
+        column,
+        getSpatialTables(mapping, spatial),
+        is3d,
+        (x, y) ->
+            String.format(
+                "%s, %s",
+                getCellIndex(x, extent.getXmin(), cellSize),
+                getCellIndex(y, extent.getYmin(), cellSize)));
   }
 
   private static String getCellIndex(String center, double origin, double cellSize) {
