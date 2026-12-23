@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BinaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.threeten.extra.Interval;
@@ -162,11 +163,16 @@ public class SqlDialectPgis implements SqlDialect {
   }
 
   @Override
-  public Optional<Tuple<String, String>> applyToExtentCenter(String column) {
+  public Optional<String> getExtentsByCenterQuery(
+      String column, String tables, boolean is3d, BinaryOperator<String> groupBy) {
     return Optional.of(
-        Tuple.of(
-            String.format("(ST_XMin(%1$s) + ST_XMax(%1$s)) / 2", column),
-            String.format("(ST_YMin(%1$s) + ST_YMax(%1$s)) / 2", column)));
+        String.format(
+            "SELECT %s FROM %s GROUP BY %s",
+            applyToExtent(column, is3d),
+            tables,
+            groupBy.apply(
+                String.format("(ST_XMin(%1$s) + ST_XMax(%1$s)) / 2", column),
+                String.format("(ST_YMin(%1$s) + ST_YMax(%1$s)) / 2", column))));
   }
 
   @Override

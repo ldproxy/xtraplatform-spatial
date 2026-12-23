@@ -23,6 +23,7 @@ import de.ii.xtraplatform.features.json.app.DecoderFactoryJson
 import de.ii.xtraplatform.features.sql.domain.ImmutableQueryGeneratorSettings
 import de.ii.xtraplatform.features.sql.domain.ImmutableSqlPathDefaults
 import de.ii.xtraplatform.features.sql.domain.ImmutableSqlQuerySchema
+import de.ii.xtraplatform.features.sql.domain.SqlDialectGpkg
 import de.ii.xtraplatform.features.sql.domain.SqlDialectPgis
 import de.ii.xtraplatform.features.sql.domain.SqlPathParser
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping
@@ -30,6 +31,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.time.Instant
+import java.util.function.BinaryOperator
 import java.util.function.Function
 
 class AggregateStatsQueryGeneratorSpec extends Specification {
@@ -111,13 +113,29 @@ class AggregateStatsQueryGeneratorSpec extends Specification {
                 " FLOOR(((ST_YMin(A.geom) + ST_YMax(A.geom)) / 2 - (40.0)) / 0.00010)"
     }
 
+    def 'in a GeoPackage only the bounding boxes are sorted for the extent of the cells, not the geometries'() {
+
+        given:
+        def geometry = unfaelleMapping.getColumnForFilterGeometry().get()
+
+        when:
+        Optional<String> cells = new AggregateStatsQueryGenerator(new SqlDialectGpkg(), null)
+                .getSpatialExtentCellsQuery(unfaelleMapping, geometry.first(), geometry.second(), false, BoundingBox.of(-10.5, 40.0, 21.5, 50.0, OgcCrs.CRS84), 0.25)
+
+        then: 'the limit keeps SQLite from merging the subquery into the outer query'
+        cells.get() == "SELECT ST_AsText(BuildMbr(MIN(xmin), MIN(ymin), MAX(xmax), MAX(ymax))) FROM (" +
+                "SELECT MbrMinX(A.geom) AS xmin, MbrMinY(A.geom) AS ymin, MbrMaxX(A.geom) AS xmax, MbrMaxY(A.geom) AS ymax FROM unfaelle_point A LIMIT -1)" +
+                " GROUP BY FLOOR(((xmin + xmax) / 2 - (-10.5)) / 0.25)," +
+                " FLOOR(((ymin + ymax) / 2 - (40.0)) / 0.25)"
+    }
+
     def 'the extent of the cells is not available if the dialect does not support it'() {
 
         given:
         def geometry = unfaelleMapping.getColumnForFilterGeometry().get()
         def dialect = new SqlDialectPgis() {
             @Override
-            Optional applyToExtentCenter(String column) {
+            Optional getExtentsByCenterQuery(String column, String tables, boolean is3d, BinaryOperator groupBy) {
                 return Optional.empty()
             }
         }
