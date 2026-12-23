@@ -11,7 +11,6 @@ import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableSet;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.features.domain.SchemaBase;
-import de.ii.xtraplatform.features.domain.SchemaBase.Type;
 import de.ii.xtraplatform.features.domain.Tuple;
 import de.ii.xtraplatform.features.sql.domain.SqlPathDefaults;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn;
@@ -69,8 +68,7 @@ public class SqlInsertGenerator2 implements FeatureStoreInsertGenerator {
 
     if (idProperty.isPresent() && id.isPresent()) {
       valueOverrides.put(
-          idProperty.get().getName(),
-          idProperty.get().getType() == Type.STRING ? String.format("'%s'", id.get()) : id.get());
+          idProperty.get().getName(), SqlLiterals.forType(idProperty.get().getType(), id.get()));
     }
 
     // NOTE: id instead of primaryKey if isPresent
