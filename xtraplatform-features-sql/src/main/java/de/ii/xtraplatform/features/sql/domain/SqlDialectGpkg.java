@@ -11,7 +11,6 @@ import com.google.common.base.Splitter;
 import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.crs.domain.EpsgCrs;
 import de.ii.xtraplatform.features.domain.SchemaBase.Type;
-import de.ii.xtraplatform.features.domain.Tuple;
 import de.ii.xtraplatform.features.sql.domain.SchemaSql.PropertyTypeInfo;
 import de.ii.xtraplatform.features.sql.infra.db.SqlDbmsAdapterGpkg;
 import java.time.Instant;
@@ -21,6 +20,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BinaryOperator;
 import org.threeten.extra.Interval;
 
 @SuppressWarnings("PMD.GodClass")
@@ -67,11 +67,20 @@ public class SqlDialectGpkg implements SqlDialect {
   }
 
   @Override
-  public Optional<Tuple<String, String>> applyToExtentCenter(String column) {
+  public Optional<String> getExtentsByCenterQuery(
+      String column, String tables, boolean is3d, BinaryOperator<String> groupBy) {
+    // SQLite sorts the rows for GROUP BY in a temporary file, so the rows must only contain the
+    // bounding boxes, not the geometries. Without the LIMIT, which includes all rows, SQLite merges
+    // the subquery into the outer query and sorts the geometries.
+    String boxes =
+        String.format(
+            "SELECT MbrMinX(%1$s) AS xmin, MbrMinY(%1$s) AS ymin, MbrMaxX(%1$s) AS xmax, MbrMaxY(%1$s) AS ymax FROM %2$s LIMIT -1",
+            column, tables);
+
     return Optional.of(
-        Tuple.of(
-            String.format("(MbrMinX(%1$s) + MbrMaxX(%1$s)) / 2", column),
-            String.format("(MbrMinY(%1$s) + MbrMaxY(%1$s)) / 2", column)));
+        String.format(
+            "SELECT ST_AsText(BuildMbr(MIN(xmin), MIN(ymin), MAX(xmax), MAX(ymax))) FROM (%s) GROUP BY %s",
+            boxes, groupBy.apply("(xmin + xmax) / 2", "(ymin + ymax) / 2")));
   }
 
   @Override
