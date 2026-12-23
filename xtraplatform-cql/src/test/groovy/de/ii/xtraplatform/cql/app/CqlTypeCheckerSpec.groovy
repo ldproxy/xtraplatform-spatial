@@ -830,4 +830,44 @@ class CqlTypeCheckerSpec extends Specification {
         noExceptionThrown()
 
     }
+
+    def 'an unknown function in an array or a nested filter is rejected: #filter'() {
+        given:
+        def checker = new CqlTypeAndFunctionChecker(["label": "STRING", "theme.concept": "STRING"], cql)
+
+        when:
+        cql.read(filter, format).accept(checker)
+
+        then:
+        IllegalArgumentException e = thrown()
+        e.message.startsWith("Unknown function: ")
+
+        where:
+        filter                                                                           | format
+        "label IN (pg_backend_pid())"                                                    | Cql.Format.TEXT
+        "label IN ('a', pg_backend_pid())"                                               | Cql.Format.TEXT
+        "label IN (CASEI(pg_read_file('x')))"                                            | Cql.Format.TEXT
+        "label IN (UPPER(pg_read_file('x')))"                                            | Cql.Format.TEXT
+        "theme[scheme = pg_backend_pid()].concept = 'a'"                                 | Cql.Format.TEXT
+        "theme[scheme IN (pg_backend_pid())].concept = 'a'"                              | Cql.Format.TEXT
+        '{"op":"in","args":[{"property":"label"},[{"op":"1) OR 1=1 --","args":[]}]]}'    | Cql.Format.JSON
+        '{"op":"in","args":[{"property":"label"},[[{"op":"unknown","args":[]}]]]}'       | Cql.Format.JSON
+    }
+
+    def 'a known function in an array or a nested filter is accepted: #filter'() {
+        given:
+        def checker = new CqlTypeAndFunctionChecker(["label": "STRING", "theme.concept": "STRING"], cql)
+
+        when:
+        cql.read(filter, Cql.Format.TEXT).accept(checker)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        filter << [
+                "label IN (UPPER('a'), 'b')",
+                "theme[position() = 1].concept = 'a'"
+        ]
+    }
 }
