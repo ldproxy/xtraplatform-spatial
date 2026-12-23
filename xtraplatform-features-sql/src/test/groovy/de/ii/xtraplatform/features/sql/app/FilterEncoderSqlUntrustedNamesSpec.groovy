@@ -44,6 +44,12 @@ class FilterEncoderSqlUntrustedNamesSpec extends Specification {
         '{"op":"isNull","args":[{"property":"a-b"}]}'                                   || "Filter is invalid. Unknown property: "
         '{"op":"=","args":[{"op":"1=1 OR f","args":[]},"a"]}'                           || "Filter is invalid. Unknown function: "
         '{"op":"in","args":[{"property":"label"},[{"op":"f(1) OR f","args":[1]}]]}'      || "Filter is invalid. Unknown function: "
+        '{"op":"=","args":[{"op":"$$","args":["x $$ IS NULL OR 1=1 --"]},"a"]}'         || "Filter is invalid. Unknown function: "
+        '{"op":"=","args":[{"op":"$a$","args":["x $a$ IS NULL OR 1=1 --"]},"a"]}'       || "Filter is invalid. Unknown function: "
+        '{"op":"=","args":[{"op":"f.$$","args":["x $$ IS NULL OR 1=1 --"]},"a"]}'       || "Filter is invalid. Unknown function: "
+        '{"op":"=","args":[{"op":"1f","args":[]},"a"]}'                                 || "Filter is invalid. Unknown function: "
+        '{"op":"=","args":[{"property":"$$"},"x $$ OR 1=1 --"]}'                        || "Filter is invalid. Unknown property: "
+        '{"op":"=","args":[{"property":"a:$$"},"x $$ OR 1=1 --"]}'                      || "Filter is invalid. Unknown property: "
         '{"op":"=","args":[{"property":"label"},{"$parameter":{"1 OR 1=1":{"type":"string"}}}]}' || "Filter is invalid. Unbound parameter: "
     }
 
@@ -52,6 +58,14 @@ class FilterEncoderSqlUntrustedNamesSpec extends Specification {
         filterEncoder.encode(cql.read('{"op":"=","args":[{"property":"' + name + '"},"a"]}', Cql.Format.JSON), mapping) == "A." + name + " = 'a'"
 
         where:
-        name << ["other_column", "straße", "gkz__lan"]
+        name << ["other_column", "straße", "gkz__lan", "_id", 'col$1', "ns:name"]
+    }
+
+    def 'a function that is not a custom function is passed on: #name'() {
+        expect:
+        filterEncoder.encode(cql.read('{"op":"=","args":[{"op":"' + name + '","args":["x"]},"a"]}', Cql.Format.JSON, OgcCrs.CRS84, true), mapping) == name + "('x') = 'a'"
+
+        where:
+        name << ["year", "_f", "my_schema.f1", 'f$1']
     }
 }
