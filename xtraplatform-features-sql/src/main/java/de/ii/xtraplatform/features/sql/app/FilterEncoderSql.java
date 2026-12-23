@@ -80,6 +80,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -92,6 +93,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -103,6 +106,13 @@ public class FilterEncoderSql {
 
   static final String ROW_NUMBER = "row_number";
   static final Splitter ARRAY_SPLITTER = Splitter.on(",").trimResults().omitEmptyStrings();
+
+  private static final String PLACEHOLDER_1 = "%1$s";
+  private static final String PLACEHOLDER_2 = "%2$s";
+  // Expressions are assembled with String.format, so a percent sign in a value of the filter must
+  // not be part of an expression before the SQL is complete. It is written as this noncharacter
+  // until then, see maskPercent and toSql.
+  private static final char MASKED_PERCENT = '\uFFFF';
 
   private final EpsgCrs nativeCrs;
   private final SqlDialect sqlDialect;
@@ -327,7 +337,8 @@ public class FilterEncoderSql {
       return Optional.empty();
     }
 
-    final String marker = "__ARG__";
+    // a percent sign, so that no value of the filter can contain the marker
+    final String marker = "%ARG%";
     int anchorIndex = -1;
     for (int i = 0; i < children.size(); i++) {
       if (operandHasSelectForTemplate(children.get(i))) {
@@ -336,20 +347,21 @@ public class FilterEncoderSql {
       }
     }
 
-    String expression = resolvedExpression.get();
+    Map<String, String> replacements = new LinkedHashMap<>();
     for (int i = 0; i < children.size(); i++) {
       String replacement =
           i == anchorIndex ? marker : reduceSelectToColumnForTemplate(children.get(i));
       // Positional substitution
-      expression = expression.replace("$arg" + (i + 1), replacement);
+      replacements.put("$arg" + (i + 1), replacement);
       // Named substitution (if argument has a name)
       if (i < customFunction.getArguments().size()) {
         String argName = customFunction.getArguments().get(i).getName();
         if (argName != null && !argName.isEmpty()) {
-          expression = expression.replace("$" + argName, replacement);
+          replacements.put("$" + argName, replacement);
         }
       }
     }
+    String expression = replaceArguments(resolvedExpression.get(), replacements);
 
     if (anchorIndex < 0) {
       return Optional.of(expression);
@@ -378,6 +390,23 @@ public class FilterEncoderSql {
     return Optional.of(result);
   }
 
+  /**
+   * Replaces all arguments in a single pass, the longest name first, so that an argument is never
+   * replaced inside the value of another argument.
+   */
+  private static String replaceArguments(String template, Map<String, String> replacements) {
+    if (replacements.isEmpty()) {
+      return template;
+    }
+    return Pattern.compile(
+            replacements.keySet().stream()
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .map(Pattern::quote)
+                .collect(Collectors.joining("|")))
+        .matcher(template)
+        .replaceAll(match -> Matcher.quoteReplacement(replacements.get(match.group())));
+  }
+
   private Optional<String> resolveExpression(CustomFunction customFunction) {
     if (Objects.nonNull(customFunction.getExpression())
         && !customFunction.getExpression().isBlank()) {
@@ -404,12 +433,9 @@ public class FilterEncoderSql {
 
   private String reduceSelectToColumnForTemplate(String expression) {
     if (operandHasSelectForTemplate(expression)) {
-      return String.format(
-          expression.contains(" WHERE ")
-              ? expression.substring(expression.indexOf(" WHERE ") + 7, expression.length() - 1)
-              : expression,
-          "",
-          "");
+      return expression.substring(
+          expression.indexOf(PLACEHOLDER_1) + PLACEHOLDER_1.length(),
+          expression.indexOf(PLACEHOLDER_2));
     }
     return expression;
   }
@@ -526,8 +552,8 @@ public class FilterEncoderSql {
             .map(
                 filter ->
                     " WHERE "
-                        + prepareExpression(filter)
-                            .accept(new CqlToSql2(producerMapping, collector)))
+                        + toSql(
+                            prepareExpression(filter), new CqlToSql2(producerMapping, collector)))
             .orElse("");
 
     String valueExpr =
@@ -570,25 +596,26 @@ public class FilterEncoderSql {
   }
 
   public String encode(Cql2Expression cqlFilter, SchemaSql schema) {
-    return prepareExpression(cqlFilter).accept(new CqlToSql(schema));
+    return toSql(prepareExpression(cqlFilter), new CqlToSql(schema));
   }
 
   public String encode(Cql2Expression cqlFilter, SqlQueryMapping mapping) {
-    return prepareExpression(cqlFilter).accept(new CqlToSql2(mapping));
+    return toSql(prepareExpression(cqlFilter), new CqlToSql2(mapping));
   }
 
   public String encode(String cqlFilter, SchemaSql schema) {
-    return prepareExpression(cql.read(cqlFilter, Format.TEXT)).accept(new CqlToSql(schema));
+    return toSql(prepareExpression(cql.read(cqlFilter, Format.TEXT)), new CqlToSql(schema));
   }
 
   public String encodeNested(Cql2Expression cqlFilter, SchemaSql schema, boolean isUserFilter) {
-    return prepareExpression(cqlFilter).accept(new CqlToSqlNested(schema, isUserFilter));
+    return toSql(prepareExpression(cqlFilter), new CqlToSqlNested(schema, isUserFilter));
   }
 
   public String encodeNested(
       Cql2Expression cqlFilter, SqlQueryMapping mapping, boolean isUserFilter) {
-    return prepareExpression(cqlFilter)
-        .accept(new CqlToSqlNested2(mapping, mapping.getMainTable().asTablePath(), isUserFilter));
+    return toSql(
+        prepareExpression(cqlFilter),
+        new CqlToSqlNested2(mapping, mapping.getMainTable().asTablePath(), isUserFilter));
   }
 
   private String encodeNested(
@@ -596,8 +623,17 @@ public class FilterEncoderSql {
       Cql2Expression cqlFilter,
       List<? extends SqlQueryTable> tablePath,
       boolean isUserFilter) {
-    return prepareExpression(cqlFilter)
-        .accept(new CqlToSqlNested2(mapping, tablePath, isUserFilter));
+    return toSql(
+        prepareExpression(cqlFilter), new CqlToSqlNested2(mapping, tablePath, isUserFilter));
+  }
+
+  /** Encodes a filter. This is where the SQL is complete and percent signs can be put back. */
+  private static String toSql(CqlNode filter, CqlToText encoder) {
+    return filter.accept(encoder).replace(MASKED_PERCENT, '%');
+  }
+
+  private static String maskPercent(String sql) {
+    return sql.replace('%', MASKED_PERCENT);
   }
 
   private CqlNode prepareExpression(Cql2Expression cqlFilter) {
@@ -932,7 +968,9 @@ public class FilterEncoderSql {
               ignoreInstanceFilter,
               true,
               FilterEncoderSql.this);
-      if (!join.isEmpty()) join += " ";
+      if (!join.isEmpty()) {
+        join = maskPercent(join) + " ";
+      }
 
       // When the predicate needs no sub-table join, its operand is a column reachable directly from
       // the main table (aliased A). Emit it as a direct conjunct instead of a redundant
@@ -1045,6 +1083,11 @@ public class FilterEncoderSql {
     }
 
     @Override
+    public String visit(ScalarLiteral scalarLiteral, List<String> children) {
+      return maskPercent(super.visit(scalarLiteral, children));
+    }
+
+    @Override
     public String visit(de.ii.xtraplatform.cql.domain.Casei casei, List<String> children) {
       if (casei.getValue() instanceof ScalarLiteral) {
         return children.get(0).toLowerCase();
@@ -1086,13 +1129,11 @@ public class FilterEncoderSql {
     }
 
     private String reduceSelectToColumn(String expression) {
-      if (expression.contains("%1$s") && expression.contains("%2$s"))
-        return String.format(
-            expression.contains(" WHERE ")
-                ? expression.substring(expression.indexOf(" WHERE ") + 7, expression.length() - 1)
-                : expression,
-            "",
-            "");
+      if (expression.contains(PLACEHOLDER_1) && expression.contains(PLACEHOLDER_2)) {
+        return expression.substring(
+            expression.indexOf(PLACEHOLDER_1) + PLACEHOLDER_1.length(),
+            expression.indexOf(PLACEHOLDER_2));
+      }
       return expression;
     }
 
@@ -2015,7 +2056,9 @@ public class FilterEncoderSql {
               ignoreInstanceFilter,
               false,
               FilterEncoderSql.this);
-      if (!join.isEmpty()) join += " ";
+      if (!join.isEmpty()) {
+        join = maskPercent(join) + " ";
+      }
 
       // When the predicate needs no sub-table join, its operand is a column reachable directly from
       // the main table (aliased A). Emit it as a direct conjunct instead of a redundant
@@ -2131,6 +2174,11 @@ public class FilterEncoderSql {
     }
 
     @Override
+    public String visit(ScalarLiteral scalarLiteral, List<String> children) {
+      return maskPercent(super.visit(scalarLiteral, children));
+    }
+
+    @Override
     public String visit(de.ii.xtraplatform.cql.domain.Casei casei, List<String> children) {
       if (casei.getValue() instanceof ScalarLiteral) {
         return children.get(0).toLowerCase();
@@ -2214,13 +2262,11 @@ public class FilterEncoderSql {
     }
 
     private String reduceSelectToColumn(String expression) {
-      if (expression.contains("%1$s") && expression.contains("%2$s"))
-        return String.format(
-            expression.contains(" WHERE ")
-                ? expression.substring(expression.indexOf(" WHERE ") + 7, expression.length() - 1)
-                : expression,
-            "",
-            "");
+      if (expression.contains(PLACEHOLDER_1) && expression.contains(PLACEHOLDER_2)) {
+        return expression.substring(
+            expression.indexOf(PLACEHOLDER_1) + PLACEHOLDER_1.length(),
+            expression.indexOf(PLACEHOLDER_2));
+      }
       return expression;
     }
 

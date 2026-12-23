@@ -230,6 +230,7 @@ public class CqlTypeAndFunctionChecker extends CqlVisitorBase<Type> {
   @Override
   @SuppressWarnings("PMD.CyclomaticComplexity")
   public Type visit(Property property, List<Type> children) {
+    property.getNestedFilters().values().forEach(this::checkFunctionNames);
     String schemaType = propertyTypes.get(property.getName());
     if (Objects.nonNull(schemaType)) {
       switch (schemaType) {
@@ -284,6 +285,7 @@ public class CqlTypeAndFunctionChecker extends CqlVisitorBase<Type> {
 
   @Override
   public Type visit(ArrayLiteral arrayLiteral, List<Type> children) {
+    checkFunctionNames(arrayLiteral);
     return Type.valueOf(arrayLiteral.getType().getSimpleName());
   }
 
@@ -326,6 +328,10 @@ public class CqlTypeAndFunctionChecker extends CqlVisitorBase<Type> {
               throw new CqlIncompatibleTypes(
                   getText(node), type.schemaType(), asSchemaTypes(expectedTypes));
             });
+  }
+
+  private void checkFunctionNames(CqlNode node) {
+    node.accept(new CqlFunctionNameChecker(customFunctions.keySet()));
   }
 
   private void checkFunction(Function function, List<Type> types) {

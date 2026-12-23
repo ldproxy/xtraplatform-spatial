@@ -11,6 +11,7 @@ import static de.ii.xtraplatform.cql.domain.In.ID_PLACEHOLDER;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
+import de.ii.xtraplatform.cql.domain.ArrayLiteral;
 import de.ii.xtraplatform.cql.domain.CqlNode;
 import de.ii.xtraplatform.cql.domain.CqlVisitorBase;
 import de.ii.xtraplatform.cql.domain.Property;
@@ -42,6 +43,17 @@ public class CqlPropertyChecker extends CqlVisitorBase<List<String>> {
     String propertyName = property.getName().replaceAll("^\"|\"$", "");
     if (!allowedProperties.contains(propertyName)) {
       invalidProperties.add(propertyName);
+    }
+    return Lists.newArrayList();
+  }
+
+  @Override
+  public List<String> visit(ArrayLiteral arrayLiteral, List<List<String>> children) {
+    if (arrayLiteral.getValue() instanceof List<?> elements) {
+      elements.stream()
+          .filter(CqlNode.class::isInstance)
+          .map(CqlNode.class::cast)
+          .forEach(element -> element.accept(this));
     }
     return Lists.newArrayList();
   }
