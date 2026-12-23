@@ -10,7 +10,15 @@ package de.ii.xtraplatform.features.sql.app
 import de.ii.xtraplatform.cql.app.CqlImpl
 import de.ii.xtraplatform.cql.domain.Cql
 import de.ii.xtraplatform.cql.domain.CustomFunction
+import de.ii.xtraplatform.cql.domain.Eq
+import de.ii.xtraplatform.cql.domain.Function as CqlFunction
 import de.ii.xtraplatform.cql.domain.ImmutableCql2FunctionArgument
+import de.ii.xtraplatform.cql.domain.ImmutableInResultSet
+import de.ii.xtraplatform.cql.domain.ImmutableInResultSetByKey
+import de.ii.xtraplatform.cql.domain.InResultSet
+import de.ii.xtraplatform.cql.domain.InResultSetByKey
+import de.ii.xtraplatform.cql.domain.Property
+import de.ii.xtraplatform.cql.domain.ScalarLiteral
 import de.ii.xtraplatform.crs.domain.OgcCrs
 import de.ii.xtraplatform.features.domain.FeatureSchema
 import de.ii.xtraplatform.features.domain.ImmutableFeatureSchema
@@ -23,6 +31,8 @@ import de.ii.xtraplatform.features.sql.domain.SqlPathParser
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping
 import spock.lang.Shared
 import spock.lang.Specification
+
+import java.util.function.Function
 
 /**
  * The value of a literal is always part of the SQL as it is in the filter. In particular, it is
@@ -59,7 +69,18 @@ class FilterEncoderSqlLiteralsSpec extends Specification {
         join.getExpression() >> "concat(\$value, \$pattern)"
         join.getExpressions() >> [:]
 
-        filterEncoder = new FilterEncoderSql(OgcCrs.CRS84, new SqlDialectPgis(), null, null, cql, [match, join], null)
+        def flag = Stub(CustomFunction)
+        flag.getName() >> "my_flag"
+        flag.getArguments() >> [
+                new ImmutableCql2FunctionArgument.Builder().name("value").addType("BOOLEAN").build(),
+                new ImmutableCql2FunctionArgument.Builder().name("pattern").addType("STRING").build()
+        ]
+        flag.getReturns() >> ["BOOLEAN"]
+        flag.getExpression() >> "flag(\$value, \$pattern)"
+        flag.getExpressions() >> [:]
+
+        filterEncoder = new FilterEncoderSql(OgcCrs.CRS84, new SqlDialectPgis(), null, null, cql, [match, join, flag], null,
+                { type -> Optional.ofNullable(mapping) } as Function)
 
         def defaults = new ImmutableSqlPathDefaults.Builder().primaryKey("id").sortKey("id").build()
         def mappingDeriver = new SqlMappingDeriver(new SqlPathParser(defaults, cql, Map.of()), new ImmutableQueryGeneratorSettings.Builder().build())
@@ -78,6 +99,10 @@ class FilterEncoderSqlLiteralsSpec extends Specification {
                 .putProperties2("label", new ImmutableFeatureSchema.Builder()
                         .sourcePath("name")
                         .type(SchemaBase.Type.STRING))
+                .putProperties2("geom", new ImmutableFeatureSchema.Builder()
+                        .sourcePath("geom")
+                        .type(SchemaBase.Type.GEOMETRY)
+                        .role(SchemaBase.Role.PRIMARY_GEOMETRY))
                 .putProperties2("part", new ImmutableFeatureSchema.Builder()
                         .sourcePath("[id=test_id]part{filter=kind<>'100%'}")
                         .type(SchemaBase.Type.OBJECT_ARRAY)
@@ -127,5 +152,53 @@ class FilterEncoderSqlLiteralsSpec extends Specification {
         "label = my_concat(label, ' WHERE x --')" | "A.name = concat(A.name, ' WHERE x --')"
         "label = my_concat('a', my_concat(label, ' WHERE x --'))" | "A.name = concat('a', concat(A.name, ' WHERE x --'))"
         "label BETWEEN note.text AND 5" | "A.name BETWEEN AB.text AND 5"
+    }
+
+    static final String PLACEHOLDERS = "%1\$s | %2\$s"
+
+    static InResultSet ids(String setName = "s1", Closure extra = {}) {
+        def node = InResultSet.of("id", setName)
+        def builder = new ImmutableInResultSet.Builder().from(node).args(node.getArgs()).producerType("test")
+                .producerFilter(Eq.of("label", ScalarLiteral.of(PLACEHOLDERS)))
+        extra(builder)
+        return builder.build()
+    }
+
+    static InResultSetByKey keys(Closure extra = {}) {
+        def node = InResultSetByKey.of([a: Property.of("label"), b: Property.of("id")], "s1")
+        def builder = new ImmutableInResultSetByKey.Builder().from(node).args(node.getArgs()).producerType("test")
+                .producerKey([a: "label", b: "id"])
+                .producerFilter(Eq.of("label", ScalarLiteral.of(PLACEHOLDERS)))
+        extra(builder)
+        return builder.build()
+    }
+
+    def 'A literal of a result set is not changed inside a function: #casename'() {
+        when:
+        def sql = filterEncoder.encode(CqlFunction.of("my_flag", [resultSet, ScalarLiteral.of(" OR 1=1 --")]), mapping)
+
+        then:
+        sql.contains("'" + PLACEHOLDERS + "'")
+        sql == "flag(" + filterEncoder.encode(resultSet, mapping) + ", ' OR 1=1 --')"
+
+        where:
+        casename              | resultSet
+        "ids, derived"        | ids()
+        "ids, values"         | ids("s1") { it.materializedValues([PLACEHOLDERS]) }
+        "keys, derived"       | keys()
+        "keys, values"        | keys { it.materializedValues([[PLACEHOLDERS, 1]]) }
+    }
+
+    def 'A literal of a nested result set is not changed inside a function'() {
+        given:
+        def nested = ids("s2") { it.producerFilter(ids("s1")) }
+
+        expect:
+        filterEncoder.encode(CqlFunction.of("my_flag", [nested, ScalarLiteral.of(" x ")]), mapping).contains("A.name = '" + PLACEHOLDERS + "'")
+    }
+
+    def 'A literal is not changed in the producer query of a result set'() {
+        expect:
+        filterEncoder.encodeResultSetProducer(ids()) == "SELECT A.id FROM test A WHERE A.name = '" + PLACEHOLDERS + "'"
     }
 }
