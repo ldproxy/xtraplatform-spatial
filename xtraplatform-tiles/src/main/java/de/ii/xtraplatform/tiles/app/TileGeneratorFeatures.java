@@ -144,9 +144,14 @@ public class TileGeneratorFeatures extends AbstractVolatileComposed implements T
 
       featureProviders.putIfAbsent(featureProviderId, delayedVolatile);
 
-      entityRegistry
-          .getEntity(FeatureProviderEntity.class, featureProviderId)
-          .ifPresent(delayedVolatile::set);
+      entityRegistry.addEntityListener(
+          FeatureProviderEntity.class,
+          featureProvider -> {
+            if (Objects.equals(featureProvider.getId(), featureProviderId)) {
+              delayedVolatile.set(featureProvider);
+            }
+          },
+          true);
     }
 
     init();
