@@ -123,7 +123,8 @@ public class SqlMappingDeriver {
         }
       }
 
-      if (j == i + 1) {
+      // the rows of the main table are the features, so it is needed without any column, too
+      if (j == i + 1 && !pathParser.isRootPath(rule.getSource())) {
         i++;
         continue;
       }

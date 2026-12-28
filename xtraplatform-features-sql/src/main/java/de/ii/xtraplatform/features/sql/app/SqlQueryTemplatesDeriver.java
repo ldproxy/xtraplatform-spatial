@@ -71,11 +71,17 @@ public class SqlQueryTemplatesDeriver {
   }
 
   public SqlQueryTemplates derive(SqlQueryMapping mapping) {
+    // the rows of the main table are the features, so it is read without any column, too
     SqlQueryMapping readableMapping =
         new ImmutableSqlQueryMapping.Builder()
             .from(mapping)
             .tables(
-                mapping.getTables().stream().filter(SqlQuerySchema::hasReadableColumns).toList())
+                mapping.getTables().stream()
+                    .filter(
+                        table ->
+                            Objects.equals(table, mapping.getMainTable())
+                                || table.hasReadableColumns())
+                    .toList())
             .build();
 
     List<ValueQueryTemplate> valueQueryTemplates =
