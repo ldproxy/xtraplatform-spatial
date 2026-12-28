@@ -10,6 +10,7 @@ package de.ii.xtraplatform.tiles3d.domain.spec;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.google.common.hash.Funnel;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.Optional;
 import org.immutables.value.Value;
 
@@ -27,6 +28,12 @@ public interface BufferView {
         from.getByteStride().ifPresent(into::putInt);
         from.getTarget().ifPresent(into::putInt);
         from.getName().ifPresent(v -> into.putString(v, StandardCharsets.UTF_8));
+        from.getExtensions()
+            .forEach(
+                (key, value) -> {
+                  into.putString(key, StandardCharsets.UTF_8);
+                  into.putString(value.toString(), StandardCharsets.UTF_8);
+                });
       };
 
   int getBuffer();
@@ -40,4 +47,6 @@ public interface BufferView {
   Optional<Integer> getTarget();
 
   Optional<String> getName();
+
+  Map<String, Object> getExtensions();
 }
