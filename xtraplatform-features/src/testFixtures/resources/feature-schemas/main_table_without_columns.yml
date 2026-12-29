@@ -1,0 +1,20 @@
+---
+sourcePath: "/building{filter=objectclass_id=26}"
+type: OBJECT
+properties:
+  id:
+    sourcePath: "[id=id]cityobject/gmlid"
+    type: STRING
+    role: ID
+  bbox:
+    sourcePath: "[id=id]cityobject/envelope"
+    type: GEOMETRY
+    geometryType: POLYGON
+    role: PRIMARY_GEOMETRY
+  created:
+    sourcePath: "[id=id]cityobject/creation_date"
+    type: DATETIME
+    role: PRIMARY_INSTANT
+  address:
+    sourcePath: "[id=building_id]address/street"
+    type: STRING
