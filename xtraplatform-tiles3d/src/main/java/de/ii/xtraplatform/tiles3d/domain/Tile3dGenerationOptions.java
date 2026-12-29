@@ -20,6 +20,11 @@ import org.immutables.value.Value;
 
 public interface Tile3dGenerationOptions {
 
+  enum Refinement {
+    ADD,
+    REPLACE
+  }
+
   /**
    * @langEn The error, in meters, introduced if a tile at level 0 (root) is rendered and its
    *     children at level 1 are not. At runtime, the geometric error is used to compute screen
@@ -91,20 +96,47 @@ public interface Tile3dGenerationOptions {
 
   /**
    * @langEn A CQL2 text filter expression for each level between the `firstLevelWithContent` and
-   *     the `maxLevel` to select the buildings to include in the tile on that level. Since the
-   *     [refinement strategy](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) is always
+   *     the `maxLevel` to select the buildings to include in the tile on that level. If `refine` is
    *     `ADD`, specify disjoint filter expressions, so that each building will be included on
-   *     exactly one level.
+   *     exactly one level. If `refine` is `REPLACE`, each filter expression must also select all
+   *     buildings that are selected on the previous level, and the filter expression on the last
+   *     level must select all buildings.
    * @langDe Ein CQL2-Text-Filterausdruck für jede Ebene zwischen `firstLevelWithContent` und
    *     `maxLevel` zur Auswahl der Gebäude, die in die Kachel auf dieser Ebene aufgenommen werden
-   *     sollen. Da die
-   *     [Verfeinerungsstrategie](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) immer `ADD`
-   *     ist, geben Sie disjunkte Filterausdrücke an, sodass jedes Gebäude auf genau einer Ebene
-   *     einbezogen wird.
+   *     sollen. Wenn `refine` den Wert `ADD` hat, geben Sie disjunkte Filterausdrücke an, sodass
+   *     jedes Gebäude auf genau einer Ebene einbezogen wird. Wenn `refine` den Wert `REPLACE` hat,
+   *     muss jeder Filterausdruck auch alle Gebäude auswählen, die auf der vorherigen Ebene
+   *     ausgewählt werden, und der Filterausdruck auf der letzten Ebene muss alle Gebäude
+   *     auswählen.
    * @default []
    * @since v4.6
    */
   List<String> getContentFilters();
+
+  /**
+   * @langEn The [refinement strategy](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) of the
+   *     tileset. With `ADD`, the buildings of a tile are displayed in addition to the buildings of
+   *     its parent tile, each building is included on one level. With `REPLACE`, the buildings of a
+   *     tile are displayed instead of the buildings of its parent tile, a building is included on
+   *     every level from the first level where it is visible.
+   * @langDe Die [Verfeinerungsstrategie](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) des
+   *     Kachelsatzes. Bei `ADD` werden die Gebäude einer Kachel zusätzlich zu den Gebäuden der
+   *     übergeordneten Kachel dargestellt, jedes Gebäude ist auf einer Ebene enthalten. Bei
+   *     `REPLACE` werden die Gebäude einer Kachel anstelle der Gebäude der übergeordneten Kachel
+   *     dargestellt, ein Gebäude ist ab der ersten Ebene, auf der es sichtbar ist, auf jeder Ebene
+   *     enthalten.
+   * @default ADD
+   * @since v4.10
+   */
+  @Nullable
+  Refinement getRefine();
+
+  @JsonIgnore
+  @Value.Derived
+  @Value.Auxiliary
+  default Refinement getRefineOrDefault() {
+    return Objects.requireNonNullElse(getRefine(), Refinement.ADD);
+  }
 
   /**
    * @langEn A CQL2 text filter expression for each level between the `firstLevelWithContent` and

@@ -30,10 +30,12 @@ import org.immutables.value.Value;
  *     1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html) in glTF format are derived from a
  *     [Feature Provider](../feature/README.md). The tilesets use implicit quadtree tiling, subtrees
  *     are encoded using the binary format for compactness.
- *     <p>The only [refinement strategy](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) that
- *     * is supported is `ADD`. Use the `contentFilters` configuration option to specify at which *
- *     level of the tile hierarchy a building will be represented. Each building should be included
- *     * on exactly one level.
+ *     <p>The default [refinement strategy](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) is
+ *     `ADD`. Use the `contentFilters` configuration option to specify at which level of the tile
+ *     hierarchy a building will be represented. Each building should be included on exactly one
+ *     level.
+ *     <p>With the refinement strategy `REPLACE`, a building is included on every level from the
+ *     first level where it is visible.
  *     <p>## Limitations
  *     <p>The provider currently depends on the building block [Features -
  *     glTF](features_-_gltf.md#limitations) and inherits its limitations.
@@ -58,11 +60,12 @@ import org.immutables.value.Value;
  *     1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html) im Format glTF aus einem [Feature
  *     Provider](../feature/README.md) abgeleitet. Die Tilesets verwenden implizite
  *     Quadtree-Kachelung, Subtrees werden aus Gründen der Kompaktheit im Binärformat kodiert.
- *     <p>Die einzige unterstützte
- *     [Refinement-Strategie](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19) ist `ADD`.
- *     Verwenden Sie die Konfigurationsoption `contentFilters`, um anzugeben, auf welcher Ebene der
- *     Kachel-Hierarchie ein Gebäude dargestellt werden soll. Jedes Gebäude sollte genau auf einer
- *     Ebene enthalten sein.
+ *     <p>Die Standard- [Refinement-Strategie](https://docs.ogc.org/cs/22-025r4/22-025r4.html#toc19)
+ *     ist `ADD`. Verwenden Sie die Konfigurationsoption `contentFilters`, um anzugeben, auf welcher
+ *     Ebene der Kachel-Hierarchie ein Gebäude dargestellt werden soll. Jedes Gebäude sollte genau
+ *     auf einer Ebene enthalten sein.
+ *     <p>Mit der Refinement-Strategie `REPLACE` ist ein Gebäude ab der ersten Ebene, auf der es
+ *     sichtbar ist, auf jeder Ebene enthalten.
  *     <p>## Limitierungen
  *     <p>Der Provider hat aktuell noch eine Abhängigkeit auf den Baustein [Features -
  *     glTF](features_-_gltf.md#limitierungen) und erbt dessen Limitierungen.
