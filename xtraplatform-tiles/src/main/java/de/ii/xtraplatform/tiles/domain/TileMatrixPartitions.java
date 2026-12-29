@@ -21,6 +21,18 @@ public class TileMatrixPartitions {
     this.singlePartitionLevel = (int) (Math.log(singleRowCol) / Math.log(2));
   }
 
+  @Override
+  public boolean equals(Object o) {
+    return this == o
+        || o instanceof TileMatrixPartitions
+            && maxTilesPerPartition == ((TileMatrixPartitions) o).maxTilesPerPartition;
+  }
+
+  @Override
+  public int hashCode() {
+    return Integer.hashCode(maxTilesPerPartition);
+  }
+
   public String getPartitionName(int level, int row, int col) {
     if (level <= singlePartitionLevel) {
       return String.format("%d", level);

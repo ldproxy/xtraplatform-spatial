@@ -60,8 +60,12 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
   private final Optional<TileMatrixSetRepository> tileMatrixSetRepository;
   private final Optional<TileMatrixPartitions> partitions;
   private final ReentrantLock lock = new ReentrantLock();
-  private Optional<Tuple<TileStore, ResourceStore>> staging = Optional.empty();
+  private Optional<Tuple<TileStore, ResourceStore>> staging;
 
+  /**
+   * @param previous the store that is replaced by the new store, if any. A seeding that is in
+   *     progress is continued with the new store.
+   */
   public TileStoreMulti(
       ResourceStore cacheStore,
       Storage storage,
@@ -69,7 +73,8 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
       Map<String, Map<String, TileGenerationSchema>> tileSchemas,
       Map<String, Set<String>> tileMatrixSets,
       Optional<TileMatrixSetRepository> tileMatrixSetRepository,
-      Optional<TileMatrixPartitions> partitions) {
+      Optional<TileMatrixPartitions> partitions,
+      Optional<TileStore> previous) {
     this.cacheStore = cacheStore;
     this.storage = storage;
     this.tileSetName = tileSetName;
@@ -78,15 +83,48 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
     this.tileMatrixSetRepository = tileMatrixSetRepository;
     this.partitions = partitions;
     this.dirty = new ConcurrentHashMap<>();
-    tileSchemas.keySet().forEach(tileset -> dirty.put(tileset, new ConcurrentHashMap<>()));
-    this.active = getActive();
+
+    Optional<TileStoreMulti> replaced =
+        previous.filter(TileStoreMulti.class::isInstance).map(TileStoreMulti.class::cast);
+
+    tileSchemas
+        .keySet()
+        .forEach(
+            tileset ->
+                dirty.put(
+                    tileset,
+                    replaced
+                        .map(store -> store.dirty.get(tileset))
+                        .orElseGet(ConcurrentHashMap::new)));
+    this.staging =
+        replaced
+            .flatMap(TileStoreMulti::getStaging)
+            .map(
+                level ->
+                    Tuple.of(
+                        getTileStore(level.second(), Optional.of(level.first())), level.second()));
+    // this comes last, a cleanup that is in progress has finished now
+    this.active = getActive(replaced.map(store -> store.active).orElse(List.of()));
   }
 
-  private List<Tuple<TileStore, ResourceStore>> getActive() {
+  private Optional<Tuple<TileStore, ResourceStore>> getStaging() {
+    lock.lock();
+    try {
+      return staging;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private List<Tuple<TileStore, ResourceStore>> getActive(
+      List<Tuple<TileStore, ResourceStore>> previous) {
     try (Stream<ResourceStore> activeLevels = getActiveLevels()) {
       List<Tuple<TileStore, ResourceStore>> active =
           activeLevels
-              .map(cacheLevel -> Tuple.of(getTileStore(cacheLevel), cacheLevel))
+              .map(
+                  cacheLevel ->
+                      Tuple.of(
+                          getTileStore(cacheLevel, getTileStore(previous, cacheLevel)), cacheLevel))
               .collect(Collectors.toList());
 
       if (LOGGER.isDebugEnabled() && !active.isEmpty()) {
@@ -101,6 +139,14 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
     }
 
     return List.of();
+  }
+
+  private static Optional<TileStore> getTileStore(
+      List<Tuple<TileStore, ResourceStore>> levels, ResourceStore cacheLevel) {
+    return levels.stream()
+        .filter(level -> Objects.equals(level.second().getPrefix(), cacheLevel.getPrefix()))
+        .map(Tuple::first)
+        .findFirst();
   }
 
   @Override
@@ -266,7 +312,7 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
 
       stagingStore.put(Path.of(".staging"), new ByteArrayInputStream(new byte[0]));
 
-      TileStore tileStore = getTileStore(stagingStore);
+      TileStore tileStore = getTileStore(stagingStore, Optional.empty());
 
       this.staging = Optional.of(Tuple.of(tileStore, stagingStore));
 
@@ -280,7 +326,7 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
     }
   }
 
-  private TileStore getTileStore(ResourceStore blobStore) {
+  private TileStore getTileStore(ResourceStore blobStore, Optional<TileStore> previous) {
     return storage == Storage.PER_TILESET || storage == Storage.PER_JOB
         ? TileStoreMbTiles.readWrite(
             blobStore,
@@ -289,7 +335,8 @@ public class TileStoreMulti implements TileStore, TileStore.Staging {
             tileMatrixSets,
             tileMatrixSetRepository,
             partitions,
-            false)
+            false,
+            previous)
         : new TileStorePlain(blobStore);
   }
 

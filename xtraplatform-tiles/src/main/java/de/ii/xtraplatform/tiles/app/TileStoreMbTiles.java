@@ -34,6 +34,7 @@ import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,6 +55,7 @@ public final class TileStoreMbTiles implements TileStore {
   private final Map<String, Map<String, TileGenerationSchema>> tileSchemas;
   private final Map<String, MbtilesTileset> tileSets;
   private final Optional<TileMatrixPartitions> partitions;
+  private final boolean strictlySeeded;
   // the tile matrix set is only necessary for writable MBTiles files,
   // i.e., caches that are used for seeding
   private final Optional<TileMatrixSetRepository> tileMatrixSetRepository;
@@ -68,9 +70,14 @@ public final class TileStoreMbTiles implements TileStore {
                         entry.getKey(), new MbtilesTileset(entry.getValue(), false)))
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
-    return new TileStoreMbTiles("", null, tileSets, Map.of(), Optional.empty(), Optional.empty());
+    return new TileStoreMbTiles(
+        "", null, tileSets, Map.of(), Optional.empty(), Optional.empty(), true);
   }
 
+  /**
+   * @param previous the store that is replaced by the new store, if any. It may still be in use, so
+   *     the access to files that are used by both stores has to be synchronized.
+   */
   @SuppressWarnings("PMD.AvoidCatchingGenericException")
   static TileStore readWrite(
       ResourceStore rootStore,
@@ -79,19 +86,37 @@ public final class TileStoreMbTiles implements TileStore {
       Map<String, Set<String>> tileMatrixSets,
       Optional<TileMatrixSetRepository> tileMatrixSetRepository,
       Optional<TileMatrixPartitions> partitions,
-      boolean strictlySeeded) {
+      boolean strictlySeeded,
+      Optional<TileStore> previous) {
     Map<String, MbtilesTileset> tileSets = new ConcurrentHashMap<>();
+    Optional<TileStoreMbTiles> reusable =
+        previous
+            .filter(TileStoreMbTiles.class::isInstance)
+            .map(TileStoreMbTiles.class::cast)
+            .filter(
+                store ->
+                    Objects.equals(store.partitions, partitions)
+                        && store.strictlySeeded == strictlySeeded);
     try {
       for (String tileset : tileSchemas.keySet()) {
+        List<VectorLayer> vectorLayers = getVectorLayers(tileSchemas, tileset);
+
         for (String tms : tileMatrixSets.get(tileset)) {
+          String key = key(tileset, tms);
+
+          if (reusable.isPresent() && reusable.get().hasTileSet(key, tileset, vectorLayers)) {
+            tileSets.put(key, reusable.get().tileSets.get(key));
+            continue;
+          }
+
           tileSets.put(
-              key(tileset, tms),
+              key,
               createTileSet(
                   rootStore,
                   providerId,
                   tileset,
                   tms,
-                  getVectorLayers(tileSchemas, tileset),
+                  vectorLayers,
                   partitions,
                   tileSchemas.get(tileset).isEmpty(),
                   strictlySeeded));
@@ -106,7 +131,13 @@ public final class TileStoreMbTiles implements TileStore {
       throw e;
     }
     return new TileStoreMbTiles(
-        providerId, rootStore, tileSets, tileSchemas, partitions, tileMatrixSetRepository);
+        providerId,
+        rootStore,
+        tileSets,
+        tileSchemas,
+        partitions,
+        tileMatrixSetRepository,
+        strictlySeeded);
   }
 
   private TileStoreMbTiles(
@@ -115,13 +146,21 @@ public final class TileStoreMbTiles implements TileStore {
       Map<String, MbtilesTileset> tileSets,
       Map<String, Map<String, TileGenerationSchema>> tileSchemas,
       Optional<TileMatrixPartitions> partitions,
-      Optional<TileMatrixSetRepository> tileMatrixSetRepository) {
+      Optional<TileMatrixSetRepository> tileMatrixSetRepository,
+      boolean strictlySeeded) {
     this.providerId = providerId;
     this.rootStore = rootStore;
     this.tileSchemas = tileSchemas;
     this.tileSets = tileSets;
     this.partitions = partitions;
     this.tileMatrixSetRepository = tileMatrixSetRepository;
+    this.strictlySeeded = strictlySeeded;
+  }
+
+  private boolean hasTileSet(String key, String tileset, List<VectorLayer> vectorLayers) {
+    return tileSets.containsKey(key)
+        && tileSchemas.containsKey(tileset)
+        && Objects.equals(getVectorLayers(tileSchemas, tileset), vectorLayers);
   }
 
   @Override

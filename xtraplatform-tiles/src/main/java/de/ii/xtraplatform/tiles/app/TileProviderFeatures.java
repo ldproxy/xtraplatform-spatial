@@ -89,10 +89,12 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -113,7 +115,9 @@ import org.threeten.extra.AmountFormats;
   "PMD.GodClass",
   "PMD.CyclomaticComplexity",
   "PMD.TooManyMethods",
-  "PMD.CognitiveComplexity"
+  "PMD.CognitiveComplexity",
+  // the state that depends on the data is replaced on a reload, while other threads read it
+  "PMD.AvoidUsingVolatile"
 })
 public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeaturesData>
     implements TileSeeding, DatasetChangeListener, FeatureChangeListener {
@@ -121,22 +125,26 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
   private static final Logger LOGGER = LoggerFactory.getLogger(TileProviderFeatures.class);
   static final String TILES_DIR_NAME = "tiles";
 
-  private final TileGenerator tileGenerator;
+  private final Supplier<TileGenerator> tileGeneratorFactory;
   private final CrsTransformerFactory crsTransformerFactory;
-  private final Map<Type, Map<Storage, TileStore>> tileStores;
-  private final List<TileCache> generatorCaches;
-  private final List<TileCache> combinerCaches;
-  private final Map<String, TilesetMetadata> metadata;
   private final ResourceStore tilesStore;
   private final BlobStore stylesStore;
   private final TileWalker tileWalker;
   private final boolean asyncStartup;
   private final Optional<TileMatrixSetRepository> tileMatrixSetRepository;
   private final String dataDir;
-  private TileEncoders tileEncoders;
-  private ChainedTileProvider generatorProviderChain;
-  private ChainedTileProvider combinerProviderChain;
-  private ChainedTileProvider rasterProviderChain;
+  // changes of features may be handled during a reload
+  private final ReentrantLock stateLock;
+  private final List<FeatureProvider> observedProviders;
+  private volatile TileGenerator tileGenerator;
+  private volatile Map<Type, Map<Storage, TileStore>> tileStores;
+  private volatile List<TileCache> generatorCaches;
+  private volatile List<TileCache> combinerCaches;
+  private volatile Map<String, TilesetMetadata> metadata;
+  private volatile TileEncoders tileEncoders;
+  private volatile ChainedTileProvider generatorProviderChain;
+  private volatile ChainedTileProvider combinerProviderChain;
+  private volatile ChainedTileProvider rasterProviderChain;
 
   @AssistedInject
   public TileProviderFeatures(
@@ -162,25 +170,23 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
     this.tileMatrixSetRepository = Optional.of(tileMatrixSetRepository);
     this.dataDir = appContext.getDataDir().toString();
     this.crsTransformerFactory = crsTransformerFactory;
-    this.tileGenerator =
-        new TileGeneratorFeatures(
-            data,
-            crsInfo,
-            crsTransformerFactory,
-            entityRegistry,
-            customGenerators,
-            volatileRegistry,
-            asyncStartup);
-    this.tileStores =
-        new ConcurrentHashMap<>(
-            Map.of(
-                Type.DYNAMIC,
-                new ConcurrentHashMap<>(),
-                Type.IMMUTABLE,
-                new ConcurrentHashMap<>()));
-    this.generatorCaches = new ArrayList<>();
-    this.combinerCaches = new ArrayList<>();
-    this.metadata = new LinkedHashMap<>();
+    this.tileGeneratorFactory =
+        () ->
+            new TileGeneratorFeatures(
+                getData(),
+                crsInfo,
+                crsTransformerFactory,
+                entityRegistry,
+                customGenerators,
+                volatileRegistry,
+                asyncStartup);
+    this.tileGenerator = tileGeneratorFactory.get();
+    this.stateLock = new ReentrantLock();
+    this.observedProviders = new ArrayList<>();
+    this.tileStores = Map.of();
+    this.generatorCaches = List.of();
+    this.combinerCaches = List.of();
+    this.metadata = Map.of();
     this.tilesStore = blobStore.with(TILES_DIR_NAME, clean(data.getId()));
     this.stylesStore = valueStore.asBlobStore();
     this.tileWalker = tileWalker;
@@ -188,12 +194,19 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
 
   @Override
   protected boolean onStartup() throws InterruptedException {
-    onVolatileStart();
+    // this is also called on a reload, the generator only knows the data that it was created with
+    unregisterChangeHandlers();
+    this.tileGenerator = tileGeneratorFactory.get();
 
     addSubcomponent(
         tilesStore, true, TileAccess.CAPABILITY, TileGenerator.CAPABILITY, TileSeeding.CAPABILITY);
     addSubcomponent(tileGenerator, true, TileGenerator.CAPABILITY, TileSeeding.CAPABILITY);
     addSubcomponent(tileWalker, TileSeeding.CAPABILITY);
+
+    // This has to be after the new generator is set, because volatileInit() may be called
+    // immediately when the provider is enabled again. It has to be before anything that may fail,
+    // otherwise the provider would be missing in the health checks.
+    onVolatileStart();
 
     if (!asyncStartup) {
       init();
@@ -210,8 +223,62 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
     return super.volatileInit();
   }
 
-  @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
+  @Override
+  protected void onReloaded(boolean forceReload) {
+    if (asyncStartup) {
+      initWhenAvailable(tileGenerator);
+    }
+    super.onReloaded(forceReload);
+  }
+
+  // volatileInit() is only called once, so it does not cover reloads
+  private void initWhenAvailable(TileGenerator generator) {
+    AtomicBoolean pending = new AtomicBoolean(true);
+    Runnable initOnce =
+        () -> {
+          // the generator is replaced by the next reload
+          if (Objects.equals(generator, tileGenerator)
+              && generator.isAvailable()
+              && pending.compareAndSet(true, false)) {
+            reinit();
+          }
+        };
+
+    generator.onStateChange((from, to) -> initOnce.run(), false);
+    initOnce.run();
+  }
+
+  // an exception would be lost in the callers, there is nothing else that would report it
+  @SuppressWarnings("PMD.AvoidCatchingGenericException")
+  private void reinit() {
+    try {
+      init();
+    } catch (RuntimeException e) {
+      LogContext.error(
+          LOGGER, e, "Changes to tile provider with id '{}' could not be applied", getId());
+    }
+  }
+
   private void init() {
+    stateLock.lock();
+    try {
+      initState();
+    } finally {
+      stateLock.unlock();
+    }
+
+    registerChangeHandlers();
+
+    // after registering the handlers, so that no added features are missed
+    tileGenerator.refreshHasNoFeatures();
+  }
+
+  @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
+  private void initState() {
+    Map<Type, Map<Storage, TileStore>> newStores =
+        Map.of(Type.DYNAMIC, new LinkedHashMap<>(), Type.IMMUTABLE, new LinkedHashMap<>());
+    List<TileCache> newGeneratorCaches = new ArrayList<>();
+    List<TileCache> newCombinerCaches = new ArrayList<>();
     ChainedTileProvider current = tileGenerator;
 
     for (int i = 0; i < getData().getCaches().size(); i++) {
@@ -219,7 +286,8 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
       ResourceStore cacheStore =
           tilesStore.writableWith(String.format("cache_%s", cache.getType().getSuffix()));
       TileStore tileStore =
-          getTileStore(cache, cacheStore, getId(), getData().getTilesets(), getRasterTilesets());
+          getTileStore(
+              newStores, cache, cacheStore, getId(), getData().getTilesets(), getRasterTilesets());
 
       if (cache.getType() == Type.DYNAMIC) {
         current =
@@ -230,32 +298,33 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                 getCacheRanges(cache),
                 getCacheRanges(cache, 1),
                 cache.getSeeded());
-        generatorCaches.add((TileCache) current);
+        newGeneratorCaches.add((TileCache) current);
       } else if (cache.getType() == Type.IMMUTABLE) {
         current =
             new TileCacheImmutable(
                 tileWalker, tileStore, current, getCacheRanges(cache), getCacheRanges(cache, 1));
-        generatorCaches.add((TileCache) current);
+        newGeneratorCaches.add((TileCache) current);
       }
     }
 
-    this.generatorProviderChain = current;
+    ChainedTileProvider newGeneratorProviderChain = current;
 
-    this.tileEncoders =
+    TileEncoders newTileEncoders =
         new TileEncoders(
             getData(),
-            generatorProviderChain,
+            newGeneratorProviderChain,
             this::getTilesetBounds,
             tileGenerator::hasNoFeatures,
             crsTransformerFactory);
-    current = tileEncoders;
+    current = newTileEncoders;
 
     for (int i = 0; i < getData().getCaches().size(); i++) {
       Cache cache = getData().getCaches().get(i);
       ResourceStore cacheStore =
           tilesStore.writableWith(String.format("cache_%s", cache.getType().getSuffix()));
       TileStore tileStore =
-          getTileStore(cache, cacheStore, getId(), getData().getTilesets(), getRasterTilesets());
+          getTileStore(
+              newStores, cache, cacheStore, getId(), getData().getTilesets(), getRasterTilesets());
 
       if (cache.getType() == Type.DYNAMIC) {
         current =
@@ -266,18 +335,35 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                 getCacheRanges(cache),
                 getCacheRanges(cache, 1),
                 cache.getSeeded());
-        combinerCaches.add((TileCache) current);
+        newCombinerCaches.add((TileCache) current);
       } else if (cache.getType() == Type.IMMUTABLE) {
         current =
             new TileCacheImmutable(
                 tileWalker, tileStore, current, getCacheRanges(cache), getCacheRanges(cache, 1));
-        combinerCaches.add((TileCache) current);
+        newCombinerCaches.add((TileCache) current);
       }
     }
 
-    this.combinerProviderChain = current;
+    ChainedTileProvider newCombinerProviderChain = current;
 
-    current = ChainedTileProvider.noOp();
+    ChainedTileProvider newRasterProviderChain = createRasterProviderChain(newStores);
+    Map<String, TilesetMetadata> newMetadata = loadMetadata();
+
+    // the metadata comes last, a tileset without metadata is not accessible
+    this.tileStores = newStores;
+    this.generatorCaches = newGeneratorCaches;
+    this.combinerCaches = newCombinerCaches;
+    this.tileEncoders = newTileEncoders;
+    this.generatorProviderChain = newGeneratorProviderChain;
+    this.combinerProviderChain = newCombinerProviderChain;
+    this.rasterProviderChain = newRasterProviderChain;
+    this.metadata = newMetadata;
+  }
+
+  @SuppressWarnings("PMD.AvoidInstantiatingObjectsInLoops")
+  private ChainedTileProvider createRasterProviderChain(
+      Map<Type, Map<Storage, TileStore>> newStores) {
+    ChainedTileProvider current = ChainedTileProvider.noOp();
 
     for (int i = 0; i < getData().getCaches().size(); i++) {
       Cache cache = getData().getCaches().get(i);
@@ -289,7 +375,8 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
       ResourceStore cacheStore =
           tilesStore.writableWith(String.format("cache_%s", cache.getType().getSuffix()));
       TileStore tileStore =
-          getTileStore(cache, cacheStore, getId(), getData().getTilesets(), getRasterTilesets());
+          getTileStore(
+              newStores, cache, cacheStore, getId(), getData().getTilesets(), getRasterTilesets());
 
       if (cache.getType() == Type.DYNAMIC) {
         current =
@@ -307,14 +394,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
       }
     }
 
-    this.rasterProviderChain = current;
-
-    loadMetadata();
-
-    registerChangeHandlers();
-
-    // after registering the handlers, so that no added features are missed
-    tileGenerator.refreshHasNoFeatures();
+    return current;
   }
 
   @Override
@@ -343,6 +423,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
   }
 
   private TileStore getTileStore(
+      Map<Type, Map<Storage, TileStore>> newStores,
       Cache cache,
       ResourceStore cacheStore,
       String id,
@@ -353,16 +434,19 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
             .map(tileset -> Map.entry(tileset, getTileMatrixSets(tileset)))
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
-    return tileStores
+    // a store has state that must not get lost, e.g. if a seeding is in progress
+    Optional<TileStore> previous =
+        Optional.ofNullable(tileStores.get(cache.getType()))
+            .map(stores -> stores.get(cache.getStorage()));
+
+    return newStores
         .get(cache.getType())
         .computeIfAbsent(
             cache.getStorage(),
             storage -> {
               Optional<TileMatrixPartitions> partitions =
                   cache.getStorage() == Storage.PER_JOB
-                      ? Optional.of(
-                          new TileMatrixPartitions(
-                              seeding().get().getOptions().getEffectiveJobSize()))
+                      ? Optional.of(new TileMatrixPartitions(getOptions().getEffectiveJobSize()))
                       : Optional.empty();
 
               if (cache.getType() == Type.IMMUTABLE) {
@@ -373,7 +457,8 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                     getTileSchemas(tileGenerator, tilesets, rasterTilesets),
                     tileMatrixSets,
                     tileMatrixSetRepository,
-                    partitions);
+                    partitions,
+                    previous);
               }
 
               return storage == Storage.PER_TILESET || storage == Storage.PER_JOB
@@ -384,7 +469,8 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                       tileMatrixSets,
                       tileMatrixSetRepository,
                       partitions,
-                      cache.getSeeded() && cache.isSeededOnly())
+                      cache.getSeeded() && cache.isSeededOnly(),
+                      previous)
                   : new TileStorePlain(cacheStore);
             });
   }
@@ -855,9 +941,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
                 return;
               }
 
-              boolean isCombined =
-                  getData().getTilesets().containsKey(tileSet)
-                      && getData().getTilesets().get(tileSet).isCombined();
+              boolean isCombined = isCombined(tileSet);
               List<TileCache> caches = isCombined ? combinerCaches : generatorCaches;
               String label = isCombined ? "tile combiner" : "tile generator";
 
@@ -872,6 +956,11 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
     return result;
   }
 
+  private boolean isCombined(String tileset) {
+    return getData().getTilesets().containsKey(tileset)
+        && getData().getTilesets().get(tileset).isCombined();
+  }
+
   @Override
   @SuppressWarnings("PMD.NPathComplexity")
   public void runSeeding(TileSeedingPartialJob job, Consumer<Integer> updateProgress)
@@ -883,7 +972,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
       return;
     }
 
-    boolean isCombined = getData().getTilesets().get(job.getTileSet()).isCombined();
+    boolean isCombined = isCombined(job.getTileSet());
     List<TileCache> caches = isCombined ? combinerCaches : generatorCaches;
     String label = isCombined ? "tile combiner" : "tile generator";
     String action = isCombined ? "combining" : "generating";
@@ -993,8 +1082,19 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
         .collect(MapStreams.toMap());
   }
 
-  private void loadMetadata() {
-    getData().getTilesets().forEach((key, tileset) -> metadata.put(key, loadMetadata(tileset)));
+  private void updateMetadata() {
+    stateLock.lock();
+    try {
+      this.metadata = loadMetadata();
+    } finally {
+      stateLock.unlock();
+    }
+  }
+
+  private Map<String, TilesetMetadata> loadMetadata() {
+    Map<String, TilesetMetadata> newMetadata = new LinkedHashMap<>();
+
+    getData().getTilesets().forEach((key, tileset) -> newMetadata.put(key, loadMetadata(tileset)));
 
     Optional<Cache> rasterCache =
         getData().getCaches().stream().filter(Cache::getSeeded).findFirst();
@@ -1003,23 +1103,28 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
       getData()
           .getRasterTilesets()
           .forEach(
-              (key, tileset) ->
-                  tileset
-                      .getStyles()
-                      .forEach(
-                          style ->
-                              loadMetadata(
-                                      tileset.getPrefix().orElse(key),
-                                      style,
-                                      tileset,
-                                      rasterCache.get())
-                                  .ifPresent(
-                                      tilesetMetadata ->
-                                          metadata.put(
-                                              getRasterTilesetId(
-                                                  tileset.getPrefix().orElse(key), style),
-                                              tilesetMetadata))));
+              (key, tileset) -> {
+                String vectorTilesetId = tileset.getPrefix().orElse(key);
+
+                tileset
+                    .getStyles()
+                    .forEach(
+                        style ->
+                            loadMetadata(
+                                    vectorTilesetId,
+                                    style,
+                                    tileset,
+                                    rasterCache.get(),
+                                    Optional.ofNullable(newMetadata.get(vectorTilesetId)))
+                                .ifPresent(
+                                    tilesetMetadata ->
+                                        newMetadata.put(
+                                            getRasterTilesetId(vectorTilesetId, style),
+                                            tilesetMetadata)));
+              });
     }
+
+    return newMetadata;
   }
 
   private static String getRasterTilesetId(String vectorTilesetId, String style) {
@@ -1098,13 +1203,17 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
   }
 
   private Optional<TilesetMetadata> loadMetadata(
-      String vectorTilesetId, String style, TilesetRaster tileset, Cache cache) {
+      String vectorTilesetId,
+      String style,
+      TilesetRaster tileset,
+      Cache cache,
+      Optional<TilesetMetadata> vectorMetadata) {
     Optional<BoundingBox> bounds = tileGenerator.getBounds(vectorTilesetId);
 
     Map<String, Map<String, Range<Integer>>> cacheRanges = getCacheRanges(cache, 1);
 
     Map<String, Integer> defaults =
-        getMetadata(vectorTilesetId)
+        vectorMetadata
             .map(TilesetMetadata::getLevels)
             .map(
                 levels ->
@@ -1145,7 +1254,7 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
     try (MdcCloseable ignored =
         LogContext.withCloseable(LogContext.CONTEXT.SERVICE, getId(), true)) {
       tileGenerator.refreshHasNoFeatures();
-      loadMetadata();
+      updateMetadata();
     }
   }
 
@@ -1154,26 +1263,37 @@ public class TileProviderFeatures extends AbstractTileProvider<TileProviderFeatu
     try (MdcCloseable ignored =
         LogContext.withCloseable(LogContext.CONTEXT.SERVICE, getId(), true)) {
       tileGenerator.resetHasNoFeatures(change.getFeatureType());
-      loadMetadata();
+      updateMetadata();
     }
   }
 
   void registerChangeHandlers() {
-    getFeatureProviders()
-        .forEach(
-            provider -> {
-              provider.changes().addListener((DatasetChangeListener) this);
-              provider.changes().addListener((FeatureChangeListener) this);
-            });
+    stateLock.lock();
+    try {
+      unregisterChangeHandlers();
+      observedProviders.addAll(getFeatureProviders());
+      observedProviders.forEach(
+          provider -> {
+            provider.changes().addListener((DatasetChangeListener) this);
+            provider.changes().addListener((FeatureChangeListener) this);
+          });
+    } finally {
+      stateLock.unlock();
+    }
   }
 
   void unregisterChangeHandlers() {
-    getFeatureProviders()
-        .forEach(
-            provider -> {
-              provider.changes().removeListener((DatasetChangeListener) this);
-              provider.changes().removeListener((FeatureChangeListener) this);
-            });
+    stateLock.lock();
+    try {
+      observedProviders.forEach(
+          provider -> {
+            provider.changes().removeListener((DatasetChangeListener) this);
+            provider.changes().removeListener((FeatureChangeListener) this);
+          });
+      observedProviders.clear();
+    } finally {
+      stateLock.unlock();
+    }
   }
 
   private List<FeatureProvider> getFeatureProviders() {
