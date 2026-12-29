@@ -12,6 +12,7 @@ import com.google.common.collect.Range;
 import dagger.assisted.Assisted;
 import dagger.assisted.AssistedInject;
 import de.ii.xtraplatform.base.domain.AppContext;
+import de.ii.xtraplatform.base.domain.LogContext;
 import de.ii.xtraplatform.base.domain.MapStreams;
 import de.ii.xtraplatform.base.domain.resiliency.VolatileRegistry;
 import de.ii.xtraplatform.base.domain.util.Tuple;
@@ -74,9 +75,11 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -90,7 +93,8 @@ import org.slf4j.LoggerFactory;
           value = Tile3dProviderFeaturesData.PROVIDER_SUBTYPE)
     },
     data = Tile3dProviderFeaturesData.class)
-@SuppressWarnings({"PMD.GodClass", "PMD.CouplingBetweenObjects"})
+// the state that depends on the data is replaced on a reload, while other threads read it
+@SuppressWarnings({"PMD.GodClass", "PMD.CouplingBetweenObjects", "PMD.AvoidUsingVolatile"})
 public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProviderFeaturesData>
     implements Tile3dSeeding {
 
@@ -98,13 +102,14 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
   private static final byte[] NO_CONTENT = new byte[0];
 
   private final ResourceStore rootStore;
-  private final Map<String, Tileset3d> metadata;
-  private final Map<String, Tile3dStore> stores;
-  private final Tile3dGenerator tileGenerator;
+  private final Supplier<Tile3dGenerator> tileGeneratorFactory;
   private final TileWalker tileWalker;
-  private final List<TileCache> generatorCaches;
   // private final Map<String, Map<String, TileMatrixSetBase>> customTms;
   private final boolean asyncStartup;
+  private volatile Map<String, Tileset3d> metadata;
+  private volatile Map<String, Tile3dStore> stores;
+  private volatile Tile3dGenerator tileGenerator;
+  private volatile List<TileCache> generatorCaches;
 
   @AssistedInject
   public Tile3dProviderFeatures(
@@ -121,30 +126,38 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
 
     this.rootStore =
         blobStore.with(STORE_DIR_NAME, Tile3dProvider.clean(data.getId()), "cache_dyn");
-    this.metadata = new LinkedHashMap<>();
-    this.stores = new LinkedHashMap<>();
+    this.metadata = Map.of();
+    this.stores = Map.of();
     this.asyncStartup = appContext.getConfiguration().getModules().isStartupAsync();
-    this.tileGenerator =
-        new Tile3dGeneratorFeatures(
-            data,
-            cql,
-            crsTransformerFactory,
-            entityRegistry,
-            volatileRegistry,
-            tileBuilders,
-            appContext,
-            asyncStartup);
+    this.tileGeneratorFactory =
+        () ->
+            new Tile3dGeneratorFeatures(
+                getData(),
+                cql,
+                crsTransformerFactory,
+                entityRegistry,
+                volatileRegistry,
+                tileBuilders,
+                appContext,
+                asyncStartup);
+    this.tileGenerator = tileGeneratorFactory.get();
     this.tileWalker = tileWalker;
-    this.generatorCaches = new ArrayList<>();
+    this.generatorCaches = List.of();
     // this.customTms = new LinkedHashMap<>();
   }
 
   @Override
   protected boolean onStartup() throws InterruptedException {
-    onVolatileStart();
+    // this is also called on a reload, the generator only knows the data that it was created with
+    this.tileGenerator = tileGeneratorFactory.get();
 
     addSubcomponent(rootStore, "access", "seeding");
     addSubcomponent(tileGenerator, true, "generation", "seeding");
+
+    // This has to be after the new generator is set, because volatileInit() may be called
+    // immediately when the provider is enabled again. It has to be before anything that may fail,
+    // otherwise the provider would be missing in the health checks.
+    onVolatileStart();
 
     tileGenerator.init();
 
@@ -163,15 +176,54 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
     return super.volatileInit();
   }
 
+  @Override
+  protected void onReloaded(boolean forceReload) {
+    if (asyncStartup) {
+      initWhenAvailable(tileGenerator);
+    }
+    super.onReloaded(forceReload);
+  }
+
+  // volatileInit() is only called once, so it does not cover reloads
+  private void initWhenAvailable(Tile3dGenerator generator) {
+    AtomicBoolean pending = new AtomicBoolean(true);
+    Runnable initOnce =
+        () -> {
+          // the generator is replaced by the next reload
+          if (Objects.equals(generator, tileGenerator)
+              && generator.isAvailable()
+              && pending.compareAndSet(true, false)) {
+            reinit();
+          }
+        };
+
+    generator.onStateChange((from, to) -> initOnce.run(), false);
+    initOnce.run();
+  }
+
+  // an exception would be lost in the callers, there is nothing else that would report it
+  @SuppressWarnings("PMD.AvoidCatchingGenericException")
+  private void reinit() {
+    try {
+      init();
+    } catch (RuntimeException e) {
+      LogContext.error(
+          LOGGER, e, "Changes to 3dTile provider with id '{}' could not be applied", getId());
+    }
+  }
+
   private void init() {
+    Map<String, Tileset3d> newMetadata = new LinkedHashMap<>();
+    Map<String, Tile3dStore> newStores = new LinkedHashMap<>();
+
     for (Entry<String, Tileset3dFeatures> entry : getData().getTilesets().entrySet()) {
       Tileset3dFeatures tilesetCfg = entry.getValue().mergeDefaults(getData().getTilesetDefaults());
 
-      metadata.put(tilesetCfg.getId(), getTileset(tilesetCfg));
+      newMetadata.put(tilesetCfg.getId(), getTileset(tilesetCfg));
 
       Tile3dStore store = Tile3dStorePlain.readWrite(rootStore.with(tilesetCfg.getId()));
 
-      stores.put(tilesetCfg.getId(), store);
+      newStores.put(tilesetCfg.getId(), store);
     }
 
     List<Cache3d> caches = getData().getCaches();
@@ -179,17 +231,26 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
       caches = List.of(createDefaultCache());
     }
 
-    initCaches(caches);
+    List<TileCache> newCaches = createGeneratorCaches(caches);
+
+    // the metadata comes last, a tileset without metadata is not accessible
+    this.generatorCaches = newCaches;
+    this.stores = newStores;
+    this.metadata = newMetadata;
 
     // registerChangeHandlers();
   }
 
-  private void initCaches(List<Cache3d> caches) {
+  private List<TileCache> createGeneratorCaches(List<Cache3d> caches) {
+    List<TileCache> newCaches = new ArrayList<>();
+
     for (Cache3d cache : caches) {
       if (cache.getType() == Cache3d.Type.DYNAMIC) {
-        generatorCaches.add(createDynamicCache(cache));
+        newCaches.add(createDynamicCache(cache));
       }
     }
+
+    return newCaches;
   }
 
   private Cache3d createDefaultCache() {
