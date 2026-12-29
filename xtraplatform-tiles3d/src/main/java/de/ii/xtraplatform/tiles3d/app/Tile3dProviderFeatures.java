@@ -278,18 +278,9 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
                   .build());
         }
       } else if (tileQueryImplicit.isSubtree()) {
-        byte[] bytes =
-            seedSubtree(tileQueryImplicit.toTileSubMatrix(), tileset, () -> {}, true, shouldStore);
-
-        if (!shouldStore && bytes.length > 0) {
-          return Optional.of(
-              ImmutableBlob.builder()
-                  .path(java.nio.file.Path.of(tileQuery.getFileName().get()))
-                  .lastModified(Instant.now().toEpochMilli())
-                  .size(bytes.length)
-                  .contentSupplier(() -> new ByteArrayInputStream(bytes))
-                  .build());
-        }
+        // Subtrees are always stored, also on levels without content or without cache. Child
+        // subtrees and content are only generated, if the parent subtree is in the store.
+        seedSubtree(tileQueryImplicit.toTileSubMatrix(), tileset, () -> {}, true);
       }
     }
 
@@ -350,7 +341,7 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
         };
 
     for (TileSubMatrix t : job.getSubMatrices()) {
-      seedSubtree(t, tileset, updateProgress2, job.isReseed(), true);
+      seedSubtree(t, tileset, updateProgress2, job.isReseed());
     }
   }
 
@@ -359,12 +350,8 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
     "PMD.CyclomaticComplexity",
     "PMD.AvoidDeeplyNestedIfStmts"
   })
-  private byte[] seedSubtree(
-      TileSubMatrix coords,
-      Tileset3dFeatures tileset,
-      Runnable updateProgress2,
-      boolean reseed,
-      boolean shouldStore)
+  private void seedSubtree(
+      TileSubMatrix coords, Tileset3dFeatures tileset, Runnable updateProgress2, boolean reseed)
       throws IOException {
     Tile3dStore store = stores.get(tileset.getId());
 
@@ -386,7 +373,7 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
                   child.getCol(),
                   child.getRow());
             }
-            return NO_CONTENT;
+            return;
           }
 
           byte[] subtreeBytes =
@@ -401,18 +388,14 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
                   coords.getColMin(),
                   coords.getRowMin());
             }
-            return NO_CONTENT;
+            return;
           }
         }
 
         Subtree subtree = tileGenerator.generateSubtree(tileset.getId(), child);
         byte[] subtreeAsBinary = tileGenerator.subtreeToBinary(subtree);
-        if (shouldStore) {
-          store.putSubtree(
-              coords.getLevel(), coords.getColMin(), coords.getRowMin(), subtreeAsBinary);
-        } else {
-          return subtreeAsBinary;
-        }
+        store.putSubtree(
+            coords.getLevel(), coords.getColMin(), coords.getRowMin(), subtreeAsBinary);
       } else if (LOGGER.isTraceEnabled()) {
         LOGGER.trace(
             "Subtree {}/{}/{} already exists, skipping",
@@ -423,7 +406,6 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
     } finally {
       updateProgress2.run();
     }
-    return NO_CONTENT;
   }
 
   @Override
