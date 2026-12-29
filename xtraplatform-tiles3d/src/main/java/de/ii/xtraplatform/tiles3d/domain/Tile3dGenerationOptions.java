@@ -20,6 +20,9 @@ import org.immutables.value.Value;
 
 public interface Tile3dGenerationOptions {
 
+  int DEFAULT_TEXTURE_SIZE = 4096;
+  int MAX_TEXTURE_SIZE = 8192;
+
   enum Refinement {
     ADD,
     REPLACE
@@ -139,6 +142,36 @@ public interface Tile3dGenerationOptions {
   }
 
   /**
+   * @langEn The maximum width and height of the texture image of a tile in pixels, for each level
+   *     between the `min` and the `max` of `contentLevels`. If the images of the buildings in a
+   *     tile need more space, their resolution is reduced. With `0`, the tiles on the level have no
+   *     textures. The maximum value is `8192`. By default, `4096` is used on all levels. The option
+   *     is only relevant, if the features have textures and textures are enabled in the API.
+   * @langDe Die maximale Breite und Höhe des Texturbildes einer Kachel in Pixeln, für jede Ebene
+   *     zwischen `min` und `max` von `contentLevels`. Falls die Bilder der Gebäude in einer Kachel
+   *     mehr Platz benötigen, wird ihre Auflösung reduziert. Mit `0` haben die Kacheln auf der
+   *     Ebene keine Texturen. Der größte zulässige Wert ist `8192`. Standardmäßig wird `4096` auf
+   *     allen Ebenen verwendet. Die Option ist nur relevant, wenn die Features Texturen haben und
+   *     Texturen in der API aktiviert sind.
+   * @default []
+   * @since v4.10
+   */
+  List<Integer> getContentTextureSizes();
+
+  /**
+   * @param level a level with content
+   * @return the maximum width and height of the texture image of a tile on the level, 0 if the
+   *     tiles have no textures
+   */
+  default int getContentTextureSize(int level) {
+    int index = level - Objects.requireNonNullElse(getContentLevels(), MinMax.of(0, 0)).getMin();
+
+    return index >= 0 && index < getContentTextureSizes().size()
+        ? getContentTextureSizes().get(index)
+        : DEFAULT_TEXTURE_SIZE;
+  }
+
+  /**
    * @langEn A CQL2 text filter expression for each level between the `firstLevelWithContent` and
    *     the `maxLevel` to select the buildings to include in the tile on that level or in any of
    *     the child tiles. This filter expression is the same as all the `contentFilters` on this or
@@ -187,5 +220,16 @@ public interface Tile3dGenerationOptions {
         "The length of 'contentFilters' must be the same as the levels with content. Found: %s filters and %s levels with content.",
         getContentFilters().size(),
         maxLevel - minLevel + 1);
+    Preconditions.checkState(
+        getContentTextureSizes().isEmpty()
+            || getContentTextureSizes().size() == maxLevel - minLevel + 1,
+        "The length of 'contentTextureSizes' must be the same as the levels with content. Found: %s sizes and %s levels with content.",
+        getContentTextureSizes().size(),
+        maxLevel - minLevel + 1);
+    Preconditions.checkState(
+        getContentTextureSizes().stream().allMatch(size -> size >= 0 && size <= MAX_TEXTURE_SIZE),
+        "The values of 'contentTextureSizes' must be between 0 and %s. Found: %s.",
+        MAX_TEXTURE_SIZE,
+        getContentTextureSizes());
   }
 }

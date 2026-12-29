@@ -39,6 +39,46 @@ class Tile3dGenerationOptionsSpec extends Specification {
         own.getRefineOrDefault() == Refinement.ADD
     }
 
+    def "the size of the textures depends on the level"() {
+        when:
+        def tileset = tileset().contentTextureSizes(sizes).build()
+
+        then:
+        (2..4).collect { tileset.getContentTextureSize(it) } == expected
+
+        where:
+        sizes            || expected
+        []               || [4096, 4096, 4096]
+        [0, 512, 2048]   || [0, 512, 2048]
+    }
+
+    def "invalid texture sizes are rejected: #sizes"() {
+        when:
+        tileset().contentTextureSizes(sizes).build()
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message.contains(message)
+
+        where:
+        sizes            || message
+        [512]            || "Found: 1 sizes and 3 levels with content"
+        [0, 512, 8193]   || "must be between 0 and 8192"
+        [0, 512, -1]     || "must be between 0 and 8192"
+    }
+
+    def "the default texture sizes are used, if a tileset has no value"() {
+        given:
+        def defaults = new ImmutableTileset3dFeaturesDefaults.Builder()
+                .contentLevels(LEVELS)
+                .contentTextureSizes([0, 512, 1024])
+                .build()
+
+        expect:
+        tileset().build().mergeDefaults(defaults).getContentTextureSizes() == [0, 512, 1024]
+        tileset().contentTextureSizes([1, 2, 3]).build().mergeDefaults(defaults).getContentTextureSizes() == [1, 2, 3]
+    }
+
     static ImmutableTileset3dFeatures.Builder tileset() {
         new ImmutableTileset3dFeatures.Builder().id("building").contentLevels(LEVELS)
     }

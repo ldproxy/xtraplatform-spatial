@@ -85,6 +85,10 @@ public interface Tileset3dFeatures
   @Override
   Refinement getRefine();
 
+  @DocIgnore
+  @Override
+  List<Integer> getContentTextureSizes();
+
   /**
    * @langEn Instead of being generated using a `featureType`, a tileset may be composed of multiple
    *     other tilesets. Takes a list of tileset ids. A list with a single entry `*` combines all
@@ -142,6 +146,9 @@ public interface Tileset3dFeatures
     }
     if (Objects.isNull(this.getRefine()) && !Objects.isNull(defaults.getRefine())) {
       withDefaults.refine(defaults.getRefine());
+    }
+    if (this.getContentTextureSizes().isEmpty() && !defaults.getContentTextureSizes().isEmpty()) {
+      withDefaults.contentTextureSizes(defaults.getContentTextureSizes());
     }
 
     return withDefaults.build();
