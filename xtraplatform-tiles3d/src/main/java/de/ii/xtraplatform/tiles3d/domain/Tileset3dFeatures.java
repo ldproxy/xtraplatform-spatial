@@ -80,6 +80,11 @@ public interface Tileset3dFeatures
   @Override
   List<String> getTileFilters();
 
+  @DocIgnore
+  @Nullable
+  @Override
+  Refinement getRefine();
+
   /**
    * @langEn Instead of being generated using a `featureType`, a tileset may be composed of multiple
    *     other tilesets. Takes a list of tileset ids. A list with a single entry `*` combines all
@@ -134,6 +139,9 @@ public interface Tileset3dFeatures
     }
     if (this.getContentFilters().isEmpty() && !defaults.getContentFilters().isEmpty()) {
       withDefaults.contentFilters(defaults.getContentFilters());
+    }
+    if (Objects.isNull(this.getRefine()) && !Objects.isNull(defaults.getRefine())) {
+      withDefaults.refine(defaults.getRefine());
     }
 
     return withDefaults.build();

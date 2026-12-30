@@ -568,7 +568,7 @@ public class Tile3dProviderFeatures extends AbstractTile3dProvider<Tile3dProvide
                                     Objects.requireNonNull(bbox.getZmax())))
                             .build())
                     .geometricError(cfg.getGeometricErrorRoot())
-                    .refine("ADD")
+                    .refine(cfg.getRefineOrDefault().name())
                     .content(new ImmutableWithUri.Builder().uri("{level}_{x}_{y}.glb").build())
                     .implicitTiling(
                         new ImmutableImplicitTiling.Builder()
