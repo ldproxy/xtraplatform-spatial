@@ -63,6 +63,7 @@ import de.ii.xtraplatform.features.domain.ImmutableFeatureQuery;
 import de.ii.xtraplatform.features.domain.ImmutableFeatureSchema;
 import de.ii.xtraplatform.features.domain.ImmutableMultiFeatureQuery;
 import de.ii.xtraplatform.features.domain.ImmutableMutationResult;
+import de.ii.xtraplatform.features.domain.ImmutableSchemaMapping;
 import de.ii.xtraplatform.features.domain.ImmutableSubQuery;
 import de.ii.xtraplatform.features.domain.MappingRule;
 import de.ii.xtraplatform.features.domain.MappingRulesDeriver;
@@ -97,6 +98,7 @@ import de.ii.xtraplatform.features.sql.app.SqlMappingDeriver;
 import de.ii.xtraplatform.features.sql.app.SqlMutationSession;
 import de.ii.xtraplatform.features.sql.app.SqlQueryTemplates;
 import de.ii.xtraplatform.features.sql.app.SqlQueryTemplatesDeriver;
+import de.ii.xtraplatform.features.sql.app.SqlQueryTemplatesSelector;
 import de.ii.xtraplatform.features.sql.domain.FeatureProviderSqlData.QueryGeneratorSettings;
 import de.ii.xtraplatform.features.sql.infra.db.SourceSchemaValidatorSql;
 import de.ii.xtraplatform.geometries.domain.transcode.wktwkb.WkbDialect;
@@ -678,7 +680,15 @@ public class FeatureProviderSql
 
     this.queryTransformer =
         new FeatureQueryEncoderSql(
-            allQueryTemplates, allQueryTemplates, getData().getQueryGeneration());
+            allQueryTemplates,
+            allQueryTemplates,
+            new SqlQueryTemplatesSelector(
+                queryMappings,
+                allQueryTemplates,
+                sqlQueryTemplatesDeriver,
+                this::createReturnablesMapping,
+                subdecoders),
+            getData().getQueryGeneration());
 
     this.resultSetMaterializer =
         new ResultSetMaterializer(
@@ -964,6 +974,13 @@ public class FeatureProviderSql
   @Override
   protected Optional<SourceSchemaValidator<SchemaSql>> getTypeInfoValidator() {
     return Optional.ofNullable(sourceSchemaValidator);
+  }
+
+  private SchemaMapping createReturnablesMapping(String type) {
+    return new ImmutableSchemaMapping.Builder()
+        .targetSchema(getData().getTypes().get(type).accept(WITH_SCOPE_RETURNABLE))
+        .sourcePathTransformer(this::applySourcePathDefaults)
+        .build();
   }
 
   @Override

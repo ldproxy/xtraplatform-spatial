@@ -8,6 +8,7 @@
 package de.ii.xtraplatform.features.sql.app;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import de.ii.xtraplatform.features.domain.FeatureProviderCapabilities;
 import de.ii.xtraplatform.features.domain.FeatureProviderCapabilities.Level;
 import de.ii.xtraplatform.features.domain.FeatureQuery;
@@ -45,6 +46,7 @@ public class FeatureQueryEncoderSql implements FeatureQueryEncoder<SqlQueryBatch
 
   private final Map<String, List<SqlQueryTemplates>> allQueryTemplates;
   private final Map<String, List<SqlQueryTemplates>> allQueryTemplatesMutations;
+  private final SqlQueryTemplatesSelector queryTemplatesSelector;
   private final int chunkSize;
   private final boolean geometryAsWkb;
   private final boolean computeNumberMatched;
@@ -52,9 +54,11 @@ public class FeatureQueryEncoderSql implements FeatureQueryEncoder<SqlQueryBatch
   public FeatureQueryEncoderSql(
       Map<String, List<SqlQueryTemplates>> allQueryTemplates,
       Map<String, List<SqlQueryTemplates>> allQueryTemplatesMutations,
+      SqlQueryTemplatesSelector queryTemplatesSelector,
       QueryGeneratorSettings queryGeneratorSettings) {
     this.allQueryTemplates = allQueryTemplates;
     this.allQueryTemplatesMutations = allQueryTemplatesMutations;
+    this.queryTemplatesSelector = queryTemplatesSelector;
     this.chunkSize = queryGeneratorSettings.getChunkSize();
     this.geometryAsWkb = queryGeneratorSettings.getGeometryAsWkb();
     this.computeNumberMatched = queryGeneratorSettings.getComputeNumberMatched();
@@ -83,7 +87,7 @@ public class FeatureQueryEncoderSql implements FeatureQueryEncoder<SqlQueryBatch
   private SqlQueryBatch encode(FeatureQuery query, Map<String, String> additionalQueryParameters) {
     List<SqlQueryTemplates> queryTemplates =
         query.getSchemaScope() == SchemaBase.Scope.RETURNABLE
-            ? allQueryTemplates.get(query.getType())
+            ? queryTemplatesSelector.select(query)
             : allQueryTemplatesMutations.get(query.getType());
     int chunks =
         query.returnsSingleFeature()
@@ -136,6 +140,13 @@ public class FeatureQueryEncoderSql implements FeatureQueryEncoder<SqlQueryBatch
     int chunks =
         unpaged ? 1 : (query.getLimit() / chunkSize) + (query.getLimit() % chunkSize > 0 ? 1 : 0);
 
+    // the decoder has one mapping per type, so queries with the same type read the same properties
+    Map<String, List<SqlQueryTemplates>> queryTemplatesByType =
+        query.queriesByType().entrySet().stream()
+            .collect(
+                ImmutableMap.toImmutableMap(
+                    Map.Entry::getKey, entry -> queryTemplatesSelector.select(entry.getValue())));
+
     List<SqlQuerySet> querySets =
         IntStream.range(0, query.getQueries().size())
             .boxed()
@@ -143,7 +154,7 @@ public class FeatureQueryEncoderSql implements FeatureQueryEncoder<SqlQueryBatch
                 queryIndex -> {
                   TypeQuery typeQuery = query.getQueries().get(queryIndex);
                   List<SqlQueryTemplates> queryTemplates =
-                      allQueryTemplates.get(typeQuery.getType());
+                      queryTemplatesByType.get(typeQuery.getType());
 
                   return IntStream.range(0, queryTemplates.size())
                       .mapToObj(

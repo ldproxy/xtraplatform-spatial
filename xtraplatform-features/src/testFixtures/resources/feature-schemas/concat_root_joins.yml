@@ -1,0 +1,56 @@
+---
+type: OBJECT
+concat:
+- sourcePath: /gebaeude
+  type: OBJECT
+  properties:
+    id:
+      sourcePath: id
+      type: INTEGER
+      role: ID
+    name:
+      sourcePath: name
+      type: STRING
+    label:
+      sourcePath: name
+      type: STRING
+    adresse:
+      sourcePath: "[adresse_fk=id]adresse"
+      type: OBJECT
+      properties:
+        strasse:
+          sourcePath: strasse
+          type: STRING
+        ort:
+          sourcePath: ort
+          type: STRING
+    eigentuemer:
+      sourcePath: "[id=gebaeude_fk]gebaeude_person/[person_fk=id]person"
+      type: OBJECT_ARRAY
+      properties:
+        name:
+          sourcePath: name
+          type: STRING
+        telefon:
+          sourcePath: "[id=person_fk]telefon/nummer"
+          type: VALUE_ARRAY
+          valueType: STRING
+- sourcePath: /bauwerk
+  type: OBJECT
+  properties:
+    id:
+      sourcePath: objid
+      type: INTEGER
+      role: ID
+    name:
+      sourcePath: bezeichnung
+      type: STRING
+    adresse:
+      type: OBJECT
+      properties:
+        strasse:
+          sourcePath: lage
+          type: STRING
+    hoehe:
+      sourcePath: hoehe
+      type: FLOAT

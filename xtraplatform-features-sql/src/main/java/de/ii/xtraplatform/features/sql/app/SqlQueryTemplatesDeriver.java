@@ -71,12 +71,18 @@ public class SqlQueryTemplatesDeriver {
   }
 
   public SqlQueryTemplates derive(SqlQueryMapping mapping) {
+    return derive(
+        mapping, mapping.getTables().stream().filter(SqlQuerySchema::hasReadableColumns).toList());
+  }
+
+  /**
+   * @param mapping the mapping of the feature type, filters and sort keys can use all its
+   *     properties
+   * @param tables the tables to read with the columns to read, starting with the main table
+   */
+  SqlQueryTemplates derive(SqlQueryMapping mapping, List<SqlQuerySchema> tables) {
     SqlQueryMapping readableMapping =
-        new ImmutableSqlQueryMapping.Builder()
-            .from(mapping)
-            .tables(
-                mapping.getTables().stream().filter(SqlQuerySchema::hasReadableColumns).toList())
-            .build();
+        new ImmutableSqlQueryMapping.Builder().from(mapping).tables(tables).build();
 
     List<ValueQueryTemplate> valueQueryTemplates =
         readableMapping.getTables().stream()

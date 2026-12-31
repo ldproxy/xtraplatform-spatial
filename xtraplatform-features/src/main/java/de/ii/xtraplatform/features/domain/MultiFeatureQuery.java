@@ -7,7 +7,10 @@
  */
 package de.ii.xtraplatform.features.domain;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 import org.immutables.value.Value;
 
 @Value.Immutable
@@ -53,5 +56,36 @@ public interface MultiFeatureQuery extends Query {
   @Value.Default
   default int getMaxFeaturesPerSubQuery() {
     return 0;
+  }
+
+  /**
+   * Multiple queries may use the same feature type, but the features of a type are mapped in the
+   * same way in all queries, so the projections of such queries are merged.
+   *
+   * @return for each feature type the first query with the merged projection
+   */
+  default Map<String, TypeQuery> queriesByType() {
+    Map<String, TypeQuery> queriesByType = new LinkedHashMap<>();
+
+    for (SubQuery subQuery : getQueries()) {
+      queriesByType.merge(subQuery.getType(), subQuery, MultiFeatureQuery::mergeProjections);
+    }
+
+    return queriesByType;
+  }
+
+  private static TypeQuery mergeProjections(TypeQuery query1, TypeQuery query2) {
+    List<String> fields =
+        query1.getFields().contains("*") || query2.getFields().contains("*")
+            ? List.of("*")
+            : Stream.concat(query1.getFields().stream(), query2.getFields().stream())
+                .distinct()
+                .toList();
+
+    return ImmutableSubQuery.builder()
+        .from((SubQuery) query1)
+        .fields(fields)
+        .skipGeometry(query1.skipGeometry() && query2.skipGeometry())
+        .build();
   }
 }

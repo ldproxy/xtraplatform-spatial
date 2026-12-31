@@ -14,6 +14,7 @@ import de.ii.xtraplatform.geometries.domain.GeometryType;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.immutables.value.Value;
 
@@ -61,6 +62,22 @@ public interface SchemaMapping extends SchemaMappingBase<FeatureSchema> {
       }
     }
     return result;
+  }
+
+  /**
+   * The source paths of a schema, in the same form as the keys of {@link
+   * #getSchemasBySourcePath()}.
+   *
+   * @param schema a variant of the target schema, for example with fewer properties
+   * @return the source paths
+   */
+  default Set<List<String>> getSourcePaths(FeatureSchema schema) {
+    return getSchemasByPath(
+            schema,
+            new SchemaToPathsVisitor<>(false, getSourcePathTransformer()),
+            this::cleanPath,
+            false)
+        .keySet();
   }
 
   static SchemaMapping of(FeatureSchema schema) {
