@@ -14,6 +14,7 @@ import de.ii.xtraplatform.cql.domain.SIntersects
 import de.ii.xtraplatform.cql.domain.SpatialLiteral
 import de.ii.xtraplatform.cql.domain.TIntersects
 import de.ii.xtraplatform.cql.domain.TemporalLiteral
+import de.ii.xtraplatform.crs.domain.BoundingBox
 import de.ii.xtraplatform.crs.domain.OgcCrs
 import de.ii.xtraplatform.features.domain.FeatureSchemaFixtures
 import de.ii.xtraplatform.features.domain.MappingOperationResolver
@@ -22,6 +23,7 @@ import de.ii.xtraplatform.features.json.app.DecoderFactoryJson
 import de.ii.xtraplatform.features.sql.domain.ImmutableQueryGeneratorSettings
 import de.ii.xtraplatform.features.sql.domain.ImmutableSqlPathDefaults
 import de.ii.xtraplatform.features.sql.domain.ImmutableSqlQuerySchema
+import de.ii.xtraplatform.features.sql.domain.SqlDialectGpkg
 import de.ii.xtraplatform.features.sql.domain.SqlDialectPgis
 import de.ii.xtraplatform.features.sql.domain.SqlPathParser
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping
@@ -29,6 +31,7 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.time.Instant
+import java.util.function.BinaryOperator
 import java.util.function.Function
 
 class AggregateStatsQueryGeneratorSpec extends Specification {
@@ -89,6 +92,58 @@ class AggregateStatsQueryGeneratorSpec extends Specification {
         then: 'both predicates are part of a single conjunction'
         actual.startsWith("SELECT COUNT(*) FROM unfaelle_point A WHERE (${INTERSECTS} AND ")
         actual.contains("OVERLAPS (TIMESTAMP '2019-01-01T00:00:00Z',TIMESTAMP '2019-12-31T23:59:59Z')")
+    }
+
+    def 'the spatial extent is a single row, the extent of the cells has a row per cell with data'() {
+
+        given:
+        def geometry = unfaelleMapping.getColumnForFilterGeometry().get()
+        def extent = BoundingBox.of(-10.5, 40.0, 21.5, 50.0, OgcCrs.CRS84)
+
+        when:
+        String overall = generator.getSpatialExtentQuery(unfaelleMapping, geometry.first(), geometry.second(), false)
+        Optional<String> cells = generator.getSpatialExtentCellsQuery(unfaelleMapping, geometry.first(), geometry.second(), false, extent, 0.0001)
+
+        then:
+        overall == "SELECT ST_Extent(A.geom) FROM unfaelle_point A"
+
+        and: 'a geometry belongs to the cell with the center of its bounding box, numbers have no exponent'
+        cells.get() == "SELECT ST_Extent(A.geom) FROM unfaelle_point A" +
+                " GROUP BY FLOOR(((ST_XMin(A.geom) + ST_XMax(A.geom)) / 2 - (-10.5)) / 0.00010)," +
+                " FLOOR(((ST_YMin(A.geom) + ST_YMax(A.geom)) / 2 - (40.0)) / 0.00010)"
+    }
+
+    def 'in a GeoPackage only the bounding boxes are sorted for the extent of the cells, not the geometries'() {
+
+        given:
+        def geometry = unfaelleMapping.getColumnForFilterGeometry().get()
+
+        when:
+        Optional<String> cells = new AggregateStatsQueryGenerator(new SqlDialectGpkg(), null)
+                .getSpatialExtentCellsQuery(unfaelleMapping, geometry.first(), geometry.second(), false, BoundingBox.of(-10.5, 40.0, 21.5, 50.0, OgcCrs.CRS84), 0.25)
+
+        then: 'the limit keeps SQLite from merging the subquery into the outer query'
+        cells.get() == "SELECT ST_AsText(BuildMbr(MIN(xmin), MIN(ymin), MAX(xmax), MAX(ymax))) FROM (" +
+                "SELECT MbrMinX(A.geom) AS xmin, MbrMinY(A.geom) AS ymin, MbrMaxX(A.geom) AS xmax, MbrMaxY(A.geom) AS ymax FROM unfaelle_point A LIMIT -1)" +
+                " GROUP BY FLOOR(((xmin + xmax) / 2 - (-10.5)) / 0.25)," +
+                " FLOOR(((ymin + ymax) / 2 - (40.0)) / 0.25)"
+    }
+
+    def 'the extent of the cells is not available if the dialect does not support it'() {
+
+        given:
+        def geometry = unfaelleMapping.getColumnForFilterGeometry().get()
+        def dialect = new SqlDialectPgis() {
+            @Override
+            Optional getExtentsByCenterQuery(String column, String tables, boolean is3d, BinaryOperator groupBy) {
+                return Optional.empty()
+            }
+        }
+
+        expect:
+        new AggregateStatsQueryGenerator(dialect, null)
+                .getSpatialExtentCellsQuery(unfaelleMapping, geometry.first(), geometry.second(), false, BoundingBox.of(0, 0, 1, 1, OgcCrs.CRS84), 0.1)
+                .isEmpty()
     }
 
     def 'the temporal extent of an instant is empty if there is no value'() {

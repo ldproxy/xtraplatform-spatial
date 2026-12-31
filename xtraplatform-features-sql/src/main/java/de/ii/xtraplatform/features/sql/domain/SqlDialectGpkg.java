@@ -20,6 +20,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BinaryOperator;
 import org.threeten.extra.Interval;
 
 @SuppressWarnings("PMD.GodClass")
@@ -63,6 +64,23 @@ public class SqlDialectGpkg implements SqlDialect {
   public String applyToExtent(String column, boolean is3d) {
     // Extent() results in a 2D Polygon in Spatialite
     return String.format("ST_AsText(Extent(%s))", column);
+  }
+
+  @Override
+  public Optional<String> getExtentsByCenterQuery(
+      String column, String tables, boolean is3d, BinaryOperator<String> groupBy) {
+    // SQLite sorts the rows for GROUP BY in a temporary file, so the rows must only contain the
+    // bounding boxes, not the geometries. Without the LIMIT, which includes all rows, SQLite merges
+    // the subquery into the outer query and sorts the geometries.
+    String boxes =
+        String.format(
+            "SELECT MbrMinX(%1$s) AS xmin, MbrMinY(%1$s) AS ymin, MbrMaxX(%1$s) AS xmax, MbrMaxY(%1$s) AS ymax FROM %2$s LIMIT -1",
+            column, tables);
+
+    return Optional.of(
+        String.format(
+            "SELECT ST_AsText(BuildMbr(MIN(xmin), MIN(ymin), MAX(xmax), MAX(ymax))) FROM (%s) GROUP BY %s",
+            boxes, groupBy.apply("(xmin + xmax) / 2", "(ymin + ymax) / 2")));
   }
 
   @Override

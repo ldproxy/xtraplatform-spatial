@@ -25,8 +25,8 @@ import java.util.List;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import no.ecc.vectortile.VectorTileDecoder;
@@ -35,12 +35,16 @@ import no.ecc.vectortile.VectorTileEncoder;
 public class TileEncoderMvt implements TileEncoder {
 
   private final Function<String, Optional<BoundingBox>> tilesetBounds;
-  private final Predicate<String> hasNoFeatures;
+
+  // the rule accepts this name for a Predicate, but does not know BiPredicate
+  @SuppressWarnings("PMD.LinguisticNaming")
+  private final BiPredicate<String, TileQuery> hasNoFeatures;
+
   private final CrsTransformerFactory crsTransformerFactory;
 
   public TileEncoderMvt(
       Function<String, Optional<BoundingBox>> tilesetBounds,
-      Predicate<String> hasNoFeatures,
+      BiPredicate<String, TileQuery> hasNoFeatures,
       CrsTransformerFactory crsTransformerFactory) {
     this.tilesetBounds = tilesetBounds;
     this.hasNoFeatures = hasNoFeatures;
@@ -71,7 +75,7 @@ public class TileEncoderMvt implements TileEncoder {
     for (String tileset : tilesets) {
       // a tileset without data in the area of the tile cannot contribute a layer; without this
       // check, a tile that is not in the cache, because it was not seeded, would be generated
-      if (hasNoData(tileset, tileBounds)) {
+      if (hasNoData(tileset, tile, tileBounds)) {
         continue;
       }
 
@@ -126,8 +130,8 @@ public class TileEncoderMvt implements TileEncoder {
     }
   }
 
-  private boolean hasNoData(String tileset, Optional<BoundingBox> tileBounds) {
-    return hasNoFeatures.test(tileset)
+  private boolean hasNoData(String tileset, TileQuery tile, Optional<BoundingBox> tileBounds) {
+    return hasNoFeatures.test(tileset, tile)
         || tileBounds.isPresent()
             && tilesetBounds
                 .apply(tileset)

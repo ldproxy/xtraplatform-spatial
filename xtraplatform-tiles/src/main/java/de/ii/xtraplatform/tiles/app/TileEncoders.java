@@ -21,8 +21,8 @@ import jakarta.ws.rs.core.MediaType;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
-import java.util.function.Predicate;
 
 public class TileEncoders implements ChainedTileProvider {
   private final Map<MediaType, TileEncoder> encoders;
@@ -33,7 +33,7 @@ public class TileEncoders implements ChainedTileProvider {
       TileProviderFeaturesData data,
       ChainedTileProvider generatorProviderChain,
       Function<String, Optional<BoundingBox>> tilesetBounds,
-      Predicate<String> hasNoFeatures,
+      BiPredicate<String, TileQuery> hasNoFeatures,
       CrsTransformerFactory crsTransformerFactory) {
     this.data = data;
     this.generatorProviderChain = generatorProviderChain;

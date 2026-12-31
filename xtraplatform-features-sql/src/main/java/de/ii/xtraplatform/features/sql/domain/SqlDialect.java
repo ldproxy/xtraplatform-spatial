@@ -20,6 +20,7 @@ import java.time.ZoneId;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BinaryOperator;
 import org.threeten.extra.Interval;
 
 @SuppressWarnings("PMD.TooManyMethods")
@@ -68,6 +69,22 @@ public interface SqlDialect {
   String applyToWkb(String column, boolean forcePolygonCCW, boolean linearizeCurves);
 
   String applyToExtent(String column, boolean is3d);
+
+  /**
+   * The extents of groups of geometries. The groups are derived from the centers of the bounding
+   * boxes of the geometries.
+   *
+   * @param column the geometry column
+   * @param tables the tables with the geometries, everything after {@code FROM}
+   * @param groupBy derives the expressions to group by from the expressions for the x and y
+   *     coordinate of the center
+   * @return the query with one extent per row, see {@link #parseExtent(String, EpsgCrs)}; empty, if
+   *     extents of groups of geometries are not supported
+   */
+  default Optional<String> getExtentsByCenterQuery(
+      String column, String tables, boolean is3d, BinaryOperator<String> groupBy) {
+    return Optional.empty();
+  }
 
   String applyToString(String string);
 

@@ -7,6 +7,7 @@
  */
 package de.ii.xtraplatform.features.sql.app;
 
+import com.google.common.collect.ImmutableList;
 import de.ii.xtraplatform.base.domain.util.Tuple;
 import de.ii.xtraplatform.cql.domain.Cql2Expression;
 import de.ii.xtraplatform.crs.domain.BoundingBox;
@@ -106,6 +107,49 @@ public class AggregateStatsReaderSql implements AggregateStatsReader<SqlQueryMap
 
                   return Optional.of(BoundingBox.merge(prev.get(), next.get()));
                 }));
+  }
+
+  /**
+   * Like {@link #getSpatialExtent(List, boolean)}, but separate for the cells of a coarse grid.
+   *
+   * @param extent the overall extent, the origin of the grid
+   * @param cellSize the size of the cells, greater than 0
+   * @return the extents of the cells with data, empty if it is not supported by the dialect
+   */
+  public Stream<List<BoundingBox>> getSpatialExtentCells(
+      List<SqlQueryMapping> sourceSchemas, boolean is3d, BoundingBox extent, double cellSize) {
+    return Source.iterable(sourceSchemas)
+        .via(
+            Transformer.flatMap(
+                mapping ->
+                    mapping
+                        .getColumnForFilterGeometry()
+                        .flatMap(
+                            spatial ->
+                                queryGenerator.getSpatialExtentCellsQuery(
+                                    mapping,
+                                    spatial.first(),
+                                    spatial.second(),
+                                    is3d,
+                                    extent,
+                                    cellSize))
+                        .map(
+                            query ->
+                                sqlClient.get().getSourceStream(query, SqlQueryOptions.single()))
+                        .orElseGet(Source::empty)))
+        .via(
+            Transformer.map(
+                sqlRow -> sqlDialect.parseExtent((String) sqlRow.getValues().get(0), crs)))
+        .to(
+            Reactive.Sink.reduce(
+                List.of(),
+                (cells, next) ->
+                    next.isEmpty()
+                        ? cells
+                        : ImmutableList.<BoundingBox>builderWithExpectedSize(cells.size() + 1)
+                            .addAll(cells)
+                            .add(next.get())
+                            .build()));
   }
 
   @Override

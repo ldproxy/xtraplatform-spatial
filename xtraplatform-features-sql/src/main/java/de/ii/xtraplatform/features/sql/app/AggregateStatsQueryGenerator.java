@@ -9,11 +9,13 @@ package de.ii.xtraplatform.features.sql.app;
 
 import de.ii.xtraplatform.cql.domain.And;
 import de.ii.xtraplatform.cql.domain.Cql2Expression;
+import de.ii.xtraplatform.crs.domain.BoundingBox;
 import de.ii.xtraplatform.features.sql.domain.SqlDialect;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryColumn.Operation;
 import de.ii.xtraplatform.features.sql.domain.SqlQueryMapping;
 import de.ii.xtraplatform.features.sql.domain.SqlQuerySchema;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -72,12 +74,54 @@ public class AggregateStatsQueryGenerator {
 
   public String getSpatialExtentQuery(
       SqlQueryMapping mapping, SqlQuerySchema spatial, SqlQueryColumn spatialColumn, boolean is3d) {
-    SqlQuerySchema mainSchema = mapping.getMainTable();
+    String column = getSpatialColumn(spatial, spatialColumn);
 
+    return String.format(
+        "SELECT %s FROM %s",
+        sqlDialect.applyToExtent(column, is3d), getSpatialTables(mapping, spatial));
+  }
+
+  /**
+   * Determines the extent of the geometries in each cell of a coarse grid. A geometry belongs to
+   * the cell with the center of its bounding box, so every geometry is completely inside the extent
+   * of its cell.
+   *
+   * @param extent the overall extent of the geometries, the origin of the grid
+   * @param cellSize the size of the cells, greater than 0
+   * @return the query, empty if it is not supported by the dialect
+   */
+  public Optional<String> getSpatialExtentCellsQuery(
+      SqlQueryMapping mapping,
+      SqlQuerySchema spatial,
+      SqlQueryColumn spatialColumn,
+      boolean is3d,
+      BoundingBox extent,
+      double cellSize) {
+    String column = getSpatialColumn(spatial, spatialColumn);
+
+    return sqlDialect.getExtentsByCenterQuery(
+        column,
+        getSpatialTables(mapping, spatial),
+        is3d,
+        (x, y) ->
+            String.format(
+                "%s, %s",
+                getCellIndex(x, extent.getXmin(), cellSize),
+                getCellIndex(y, extent.getYmin(), cellSize)));
+  }
+
+  private static String getCellIndex(String center, double origin, double cellSize) {
+    return String.format(
+        "FLOOR((%s - (%s)) / %s)", center, toPlainString(origin), toPlainString(cellSize));
+  }
+
+  private static String toPlainString(double value) {
+    return BigDecimal.valueOf(value).toPlainString();
+  }
+
+  private String getSpatialColumn(SqlQuerySchema spatial, SqlQueryColumn spatialColumn) {
     List<String> aliases = AliasGenerator.getAliases(spatial);
     String spatialAlias = aliases.get(aliases.size() - 1);
-
-    String mainTable = String.format(FORMAT_TABLE_ALIAS, mainSchema.getName(), aliases.get(0));
 
     String column =
         SqlQueryColumnOperations.getQualifiedColumnResolved(
@@ -86,15 +130,19 @@ public class AggregateStatsQueryGenerator {
       column = column.substring(0, column.indexOf(" AS "));
     }
 
-    String columnExtent = sqlDialect.applyToExtent(column, is3d);
+    return column;
+  }
 
+  private String getSpatialTables(SqlQueryMapping mapping, SqlQuerySchema spatial) {
+    SqlQuerySchema mainSchema = mapping.getMainTable();
+    List<String> aliases = AliasGenerator.getAliases(spatial);
+    String mainTable = String.format(FORMAT_TABLE_ALIAS, mainSchema.getName(), aliases.get(0));
     String join = JoinGenerator.getJoins(spatial, aliases, filterEncoder);
 
     Optional<String> filter = getFilter(mapping, mainSchema);
     String where = filter.isPresent() ? String.format(FORMAT_WHERE, filter.get()) : "";
 
-    return String.format(
-        "SELECT %s FROM %s%s%s%s", columnExtent, mainTable, join.isEmpty() ? "" : " ", join, where);
+    return String.format("%s%s%s%s", mainTable, join.isEmpty() ? "" : " ", join, where);
   }
 
   public String getTemporalExtentQuery(

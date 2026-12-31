@@ -36,10 +36,27 @@ public interface TileGenerator extends ChainedTileProvider, VolatileComposed {
     return false;
   }
 
-  /** Determine again which tilesets have no features, on startup and when the dataset changed. */
+  /**
+   * Whether it is known that the tileset has no features in the area of the tile. The location of
+   * the features is only taken into account for sparse tilesets.
+   *
+   * @param tilesetId the tileset, may be a layer of the tileset of the tile
+   * @param tile the tile
+   */
+  default boolean hasNoFeatures(String tilesetId, TileQuery tile) {
+    return hasNoFeatures(tilesetId);
+  }
+
+  /**
+   * Determine again which tilesets have no features, on startup and when the dataset changed. Also
+   * discards what is known about the location of the features.
+   */
   default void refreshHasNoFeatures() {}
 
-  /** Features of the type were changed, so it is no longer known that there are none. */
+  /**
+   * Features of the type were changed, so it is no longer known that there are none and where they
+   * are located.
+   */
   default void resetHasNoFeatures(String featureType) {}
 
   FeatureSchema getVectorSchema(String tilesetId, MediaType encoding);
